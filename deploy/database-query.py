@@ -57,7 +57,7 @@ def studio(value,connection,cursor):
     if action in ('catalog','size'):
         if engine=='mysql':cursor.execute('SELECT coalesce(sum(data_length+index_length),0),count(*) FROM information_schema.tables WHERE table_schema=DATABASE()')
         else:cursor.execute("SELECT pg_database_size(current_database()),(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%')")
-        usage=cursor.fetchone();result={'database':value['database'],'engine':engine,'bytes':int(usage[0]),'table_count':int(usage[1]),'estimated':engine=='mysql'}
+        usage=cursor.fetchall()[0];result={'database':value['database'],'engine':engine,'bytes':int(usage[0]),'table_count':int(usage[1]),'estimated':engine=='mysql'}
         if action=='catalog':result['tables']=catalog(cursor,engine)
         return result
     tables=catalog(cursor,engine)
@@ -136,7 +136,7 @@ def studio(value,connection,cursor):
     key=value.get('key',{})
     if not isinstance(key,dict) or set(key)!=set(primary) or any(v is None or not isinstance(v,(str,int,float,bool)) for v in key.values()):raise ValueError('Provide the complete primary key')
     where=' AND '.join(identifier(name,engine)+'=%s' for name in primary);params=[key[name] for name in primary]
-    cursor.execute('SELECT * FROM '+qualified+' WHERE '+where+' FOR UPDATE',params);row=cursor.fetchone()
+    cursor.execute('SELECT * FROM '+qualified+' WHERE '+where+' FOR UPDATE',params);locked=cursor.fetchall();row=locked[0] if locked else None
     if row is None:raise ValueError('Row no longer exists; refresh the table')
     if not hmac.compare_digest(str(value.get('token','')),row_token(value,schema,table,row)):raise ValueError('Row changed since it was loaded; refresh before saving')
     if action=='delete':cursor.execute('DELETE FROM '+qualified+' WHERE '+where,params)
@@ -149,7 +149,7 @@ def execute(value):
     connection,cursor=connect(value)
     try:
         if value.get('action','sql')!='sql':
-            result=studio(value,connection,cursor);connection.commit();return result
+            result=studio(value,connection,cursor);cursor.close();connection.commit();return result
         sql=value.get('sql','')
         if not sql.strip() or len(sql.encode())>262144:raise ValueError('Invalid SQL size')
         if len(sqlparse.split(sql))!=1:raise ValueError('Execute one statement at a time')
@@ -164,15 +164,21 @@ def execute(value):
                 rows.append(normalized);size+=len(encoded)
         result={'columns':columns,'rows':rows,'affected':len(rows) if columns else max(0,cursor.rowcount),'truncated':truncated}
         # Truncated statements are rolled back (e.g. large UPDATE RETURNING).
+        cursor.close()  # Exhaust SSCursor before COMMIT/ROLLBACK sends another command.
         if truncated:connection.rollback()
         else:connection.commit()
         return result
-    finally:connection.close()
+    finally:
+        # Also clean up on validation/SQL errors before the connection is discarded.
+        try:cursor.close()
+        finally:connection.close()
 
 if __name__=='__main__':
     try:print(json.dumps(execute(json.load(sys.stdin))))
+    except ValueError as error:
+        print(str(error)[:800],file=sys.stderr);sys.exit(1)
     except MemoryError:
         print('Result exceeds the safe memory budget; select fewer or smaller columns in SQL.',file=sys.stderr);sys.exit(1)
     except Exception as error:
-        # Database messages can include SQL; caller receives a concise message, not credentials.
-        print(str(error)[:800],file=sys.stderr);sys.exit(1)
+        # Driver messages may contain SQL, credentials or private row values.
+        print('Database operation failed. Check availability, permissions and statement validity.',file=sys.stderr);sys.exit(1)

@@ -22,7 +22,20 @@ run('mariadb','-uroot',input=f"CREATE DATABASE {name}; CREATE USER '{name}'@'loc
 run('runuser','-u','postgres','--','psql','-v','ON_ERROR_STOP=1',input=f"CREATE ROLE {name} LOGIN PASSWORD '{password}'; CREATE DATABASE {name} OWNER {name}; CREATE DATABASE {other};")
 def query(engine,sql,ok=True):
  p=run('python3',str(ROOT/'deploy/database-query.py'),input=json.dumps({'engine':engine,'database':name,'password':password,'sql':sql}),ok=ok)
+ if ok:assert not p.stderr.strip(),p.stderr
  return json.loads(p.stdout) if ok else p
+# Demonstrate the old unbuffered fetchone/reuse trigger on this installed driver.
+import pymysql,warnings
+probe=pymysql.connect(unix_socket='/run/mysqld/mysqld.sock',user=name,password=password,database=name)
+with warnings.catch_warnings(record=True) as captured:
+ warnings.simplefilter('always')
+ cursor=probe.cursor(pymysql.cursors.SSCursor)
+ cursor.execute('SELECT count(*) FROM information_schema.tables WHERE table_schema=DATABASE()')
+ cursor.fetchone()
+ cursor.execute('SELECT 1');cursor.fetchall();cursor.close()
+ assert any('Previous unbuffered result was left incomplete' in str(w.message) for w in captured),captured
+probe.close()
+print('PASS: reproduced legacy SSCursor warning with installed PyMySQL '+pymysql.__version__)
 for engine in ['mysql','postgresql']:
  query(engine,'CREATE TABLE items(id INTEGER PRIMARY KEY, label VARCHAR(100));')
  query(engine,"INSERT INTO items VALUES(1,'hello');")
@@ -38,6 +51,7 @@ for engine in ['mysql','postgresql']:
  query(engine,'DROP TABLE items')
  def studio(action,ok=True,**fields):
   p=run('python3',str(ROOT/'deploy/database-query.py'),input=json.dumps({'engine':engine,'database':name,'password':password,'action':action,**fields}),ok=ok)
+  if ok:assert not p.stderr.strip(),p.stderr
   return json.loads(p.stdout) if ok else p
  schema=name if engine=='mysql' else 'public';table='workspace_items'
  studio('create_table',schema=schema,table=table,columns=[{'name':'id','type':'integer','primary':True,'auto':True},{'name':'label','type':'text','nullable':True}])
@@ -84,6 +98,7 @@ for engine in ['mysql','postgresql']:
  first=studio('table',schema=schema,table='big_rows');assert first['bytes_limited'] and 0<len(first['rows'])<30
  second=studio('table',schema=schema,table='big_rows',offset=len(first['rows']))
  assert int(second['rows'][0]['values'][0])==len(first['rows'])+1
+ truncated=query(engine,'SELECT * FROM big_rows');assert truncated['truncated']
  studio('drop_table',schema=schema,table='big_rows',confirm='big_rows')
  if engine=='postgresql':
   query(engine,'CREATE MATERIALIZED VIEW materialized_items AS SELECT 1 AS id')

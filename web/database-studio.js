@@ -32,7 +32,7 @@ export function databaseWorkspace({api,esc,modal,toast}) {
     const target=()=>({schema:table.schema,table:table.name});
     const close=()=>$('#dialog').close();
     function tree(){
-      $('#studio-tree').innerHTML=databases.map(item=>`<div class="studio-tree-group">${button(`${esc(item.name)}<small>${esc(item.data.engine)}</small>`,`data-studio-db="${item.id}" aria-current="${item.id===db.id}"`)}${item.id===db.id?`<input id="studio-filter" class="studio-filter" aria-label="Filter tables" placeholder="Find a table…"><div id="studio-table-tree">${(catalog?.tables||[]).map((t,i)=>button(`${t.type.endsWith('VIEW')?'◇':'▦'} ${esc(t.name)}<small>${esc(t.schema)}</small>`,`data-studio-table="${i}" aria-current="${table?.schema===t.schema&&table?.name===t.name}"`)).join('')||'<p class="studio-muted p-3">No tables. Create your first table.</p>'}</div>`:''}</div>`).join('');
+      $('#studio-tree').innerHTML=databases.map(item=>`<div class="studio-tree-group">${button(`${esc(item.name)}<small>${esc(item.data.engine)}</small>`,`data-studio-db="${item.id}" aria-current="${item.id===db.id}"`)}${item.id===db.id?`<input id="studio-filter" class="studio-filter" aria-label="Filter tables" placeholder="Find a table…"><div id="studio-table-tree">${(catalog?.tables||[]).map((t,i)=>button(`${t.type.endsWith('VIEW')?'◇':'▦'} ${esc(t.name)}<small>${esc(t.schema)}</small>`,`data-studio-table="${i}" aria-current="${table?.schema===t.schema&&table?.name===t.name}"`)).join('')||(catalog?'<p class="studio-muted p-3">No tables. Create your first table.</p>':'<p class="studio-muted p-3">Table list unavailable.</p>')}</div>`:''}</div>`).join('');
       $('#studio-filter')?.addEventListener('input',e=>shell.querySelectorAll('[data-studio-table]').forEach(el=>el.hidden=!el.textContent.toLowerCase().includes(e.target.value.toLowerCase())));
     }
     function heading(){
@@ -40,14 +40,21 @@ export function databaseWorkspace({api,esc,modal,toast}) {
       shell.querySelectorAll('[data-studio-tab]').forEach(el=>{el.setAttribute('aria-selected',String(el.dataset.studioTab===tab));el.disabled=!table&&el.dataset.studioTab!=='sql';});
     }
     function busy(message){page=null;$('#studio-body').textContent=message;$('#studio-create').disabled=true;shell.querySelectorAll('[data-studio-tab]').forEach(el=>el.disabled=true);notice(message);}
+    function failed(error,retry){
+      heading();$('#studio-create').disabled=!catalog;
+      if(!page&&table)shell.querySelectorAll('[data-studio-tab]').forEach(el=>el.disabled=el.dataset.studioTab!=='sql');
+      notice(error.message,true);
+      $('#studio-body').innerHTML='<p class="studio-error">Unable to load this database view.</p>'+button('Retry','id="studio-retry"');
+      $('#studio-retry').onclick=retry;
+    }
     async function loadCatalog(select=null){
-      const selected=db,id=++requestId;busy('Loading database…');
-      try{const result=await call({action:'catalog'},selected);if(!live()||id!==requestId)return;catalog=result;$('#studio-create').disabled=false;table=select?catalog.tables.find(t=>t.schema===select.schema&&t.name===select.table):null;tree();notice('');if(table)await loadTable();else overview();}catch(error){notice(error.message,true);}
+      const selected=db,id=++requestId;catalog=null;table=null;tree();heading();busy('Loading database…');
+      try{const result=await call({action:'catalog'},selected);if(!live()||id!==requestId)return;catalog=result;$('#studio-create').disabled=false;table=select?catalog.tables.find(t=>t.schema===select.schema&&t.name===select.table):null;tree();notice('');if(table)await loadTable();else overview();}catch(error){if(!live()||id!==requestId)return;failed(error,()=>loadCatalog(select));}
     }
     function overview(){heading();$('#studio-body').innerHTML=`<div class="studio-summary"><strong>${catalog.tables.length} tables / views</strong><span>${size(catalog.bytes??catalog.tables.reduce((n,t)=>n+t.bytes,0))} estimated storage</span></div><p class="studio-muted">Choose a table in the sidebar to browse rows, inspect columns or insert data. SQL remains available in its own tab.</p><div class="studio-table-cards">${catalog.tables.map((t,i)=>button(`<strong>${esc(t.name)}</strong><small>${esc(t.schema)} · ${esc(t.type)} · ~${t.estimated_rows} rows · ${size(t.bytes)}</small>`,`data-studio-table="${i}"`)).join('')}</div>`;}
     async function loadTable(){
       if(!table)return overview();const selected=target(),id=++requestId,database=db;heading();busy('Loading table…');
-      try{const result=await call({action:'table',...selected,offset,limit:50,sort,direction},database);if(!live()||id!==requestId)return;page=result;$('#studio-create').disabled=false;notice(result.bytes_limited?'This page reached the 1 MiB result limit. Use SQL to select fewer columns.':'');paint();}catch(error){notice(error.message,true);}
+      try{const result=await call({action:'table',...selected,offset,limit:50,sort,direction},database);if(!live()||id!==requestId)return;page=result;$('#studio-create').disabled=false;notice(result.bytes_limited?'This page reached the 1 MiB result limit. Use SQL to select fewer columns.':'');paint();}catch(error){if(!live()||id!==requestId)return;failed(error,loadTable);}
     }
     function paint(){
       heading();tree();if(tab==='sql')return sqlView();if(tab==='insert')return rowForm(null,true);if(tab==='structure')return structure();
@@ -74,7 +81,7 @@ export function databaseWorkspace({api,esc,modal,toast}) {
     }
     function sqlView(){
       $('#studio-body').innerHTML=`<form id="studio-sql-form" class="studio-editor"><label class="studio-field">SQL workspace<textarea id="studio-sql" rows="10" spellcheck="false">SELECT 1;</textarea></label><p class="studio-muted">Runs as this database’s own role. One statement at a time; up to 500 returned rows / 1 MiB. Truncated statements are rolled back.</p><button class="studio-button studio-primary">Execute SQL</button></form><div id="studio-sql-result" class="studio-scroll" role="status"></div>`;
-      $('#studio-sql-form').onsubmit=async e=>{e.preventDefault();const sql=$('#studio-sql').value;const execute=async()=>{const result=await api('/databases/'+db.id+'/query','POST',{sql});if(!live())return;$('#studio-sql-result').innerHTML=`<p class="studio-muted">${result.truncated?'Result truncated; transaction rolled back.':result.affected+' affected / returned rows'}</p><table class="studio-data"><thead><tr>${result.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${result.rows.map(r=>`<tr>${r.map(v=>`<td>${cell(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;if(!result.columns.length)notice('Statement completed. Refresh the database tree to see schema changes.');};if(!/^\s*(select|show|describe|explain)\b/i.test(sql)){modal('Execute SQL · '+db.name,'<p>This statement can permanently change database data or structure.</p>','Execute',async()=>{await execute();close();});}else{const b=e.target.querySelector('button');b.disabled=true;try{await execute();}catch(error){notice(error.message,true);}finally{b.disabled=false;}}};
+      $('#studio-sql-form').onsubmit=async e=>{e.preventDefault();const sql=$('#studio-sql').value;const database=db,id=++requestId;const execute=async()=>{if(!live()||database!==db||id!==requestId||tab!=='sql')return;const result=await api('/databases/'+database.id+'/query','POST',{sql});if(!live()||database!==db||id!==requestId||tab!=='sql')return;$('#studio-sql-result').innerHTML=`<p class="studio-muted">${result.truncated?'Result truncated; transaction rolled back.':result.affected+' affected / returned rows'}</p><table class="studio-data"><thead><tr>${result.columns.map(c=>`<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${result.rows.map(r=>`<tr>${r.map(v=>`<td>${cell(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>`;if(!result.columns.length)notice('Statement completed. Refresh the database tree to see schema changes.');};if(!/^\s*(select|show|describe|explain)\b/i.test(sql)){modal('Execute SQL · '+db.name,'<p>This statement can permanently change database data or structure.</p>','Execute',async()=>{await execute();close();});}else{const b=e.target.querySelector('button');b.disabled=true;try{await execute();}catch(error){if(live()&&database===db&&id===requestId&&tab==='sql')notice(error.message,true);}finally{b.disabled=false;}}};
     }
     $('#studio-refresh').onclick=()=>loadCatalog(table?target():null);
     $('#studio-create').onclick=()=>{
@@ -88,7 +95,7 @@ export function databaseWorkspace({api,esc,modal,toast}) {
       try{
         if(el.dataset.studioDb){db=databases.find(d=>d.id===el.dataset.studioDb);sessionStorage.setItem('cgp-studio',db.id);table=null;page=null;offset=0;previousOffsets=[];sort='';tab='browse';await loadCatalog();}
         else if(el.dataset.studioTable!==undefined){table=catalog.tables[Number(el.dataset.studioTable)];offset=0;previousOffsets=[];sort='';tab='browse';await loadTable();}
-        else if(el.dataset.studioTab){tab=el.dataset.studioTab;if(!table&&tab==='sql'){heading();sqlView();}else paint();}
+        else if(el.dataset.studioTab){++requestId;tab=el.dataset.studioTab;if(tab==='sql'){heading();sqlView();}else if(page)paint();else await loadTable();}
         else if(el.dataset.studioSort!==undefined){const name=page.columns[Number(el.dataset.studioSort)].name;direction=sort===name&&direction==='asc'?'desc':'asc';sort=name;offset=0;previousOffsets=[];await loadTable();}
         else if(el.dataset.studioEdit!==undefined)rowForm(page.rows[Number(el.dataset.studioEdit)]);
         else if(el.dataset.studioDelete!==undefined){const row=page.rows[Number(el.dataset.studioDelete)],key=Object.fromEntries(page.primary_key.map(name=>[name,row.values[page.columns.findIndex(c=>c.name===name)]]));modal('Delete row · '+table.name,`<p>Permanently delete this row?</p><pre class="my-4 whitespace-pre-wrap">${esc(JSON.stringify(key,null,2))}</pre>`,'Delete row',async()=>{await call({action:'delete',...target(),key,token:row.token});close();await loadTable();});}

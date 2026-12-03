@@ -29,6 +29,7 @@ jobs:
       - run: python3 tests/certbot_installer.py && python3 tests/rclone_installer.py && python3 tests/package_manager.py && python3 tests/updater_errors.py && python3 tests/installer.py
       - run: python3 tests/release_features.py && python3 tests/monitor_alerts.py
       - run: npx playwright install --with-deps chromium
+      - run: node tests/database_studio.cjs
       - run: python3 tests/browser_features.py
       - run: python3 tests/accounts.py && python3 tests/analytics.py && python3 tests/mfa.py && python3 tests/protection.py
       - run: python3 tests/sftp_policy.py && python3 tests/firewall_migration.py

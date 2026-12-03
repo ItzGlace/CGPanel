@@ -67,12 +67,18 @@ async fn bounded<R: AsyncRead + Unpin>(mut r: R) -> Result<Vec<u8>> {
     }
     Ok(result)
 }
-async fn exec(
+struct ExecOutput {
+    status: std::process::ExitStatus,
+    stdout: String,
+    stderr: String,
+}
+
+async fn exec_output(
     program: &str,
     args: Vec<String>,
     input: Option<String>,
     seconds: u64,
-) -> Result<String> {
+) -> Result<ExecOutput> {
     let mut cmd = Command::new(program);
     cmd.as_std_mut().process_group(0);
     cmd.args(args)
@@ -94,15 +100,19 @@ async fn exec(
         .spawn()
         .with_context(|| format!("Cannot start {program}"))?;
     let process_group = child.id().context("Missing child process ID")?;
-    if let Some(input) = input {
-        let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(input.as_bytes()).await?;
-        drop(stdin);
-    }
     let out = child.stdout.take().unwrap();
     let err = child.stderr.take().unwrap();
+    let mut stdin = child.stdin.take();
     let result = tokio::time::timeout(Duration::from_secs(seconds), async {
-        let (status, out, err) = tokio::join!(child.wait(), bounded(out), bounded(err));
+        let write = async {
+            if let (Some(input), Some(mut stdin)) = (input, stdin.take()) {
+                stdin.write_all(input.as_bytes()).await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (status, out, err, write) =
+            tokio::join!(child.wait(), bounded(out), bounded(err), write);
+        write?;
         Ok::<_, anyhow::Error>((status?, out?, err?))
     })
     .await;
@@ -116,19 +126,31 @@ async fn exec(
             bail!("Operation timed out");
         }
     };
-    let out = String::from_utf8_lossy(&out).into_owned();
-    let err = String::from_utf8_lossy(&err).into_owned();
-    if !status.success() {
+    Ok(ExecOutput {
+        status,
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+    })
+}
+// Keep human-readable command behavior for existing non-database callers.
+async fn exec(
+    program: &str,
+    args: Vec<String>,
+    input: Option<String>,
+    seconds: u64,
+) -> Result<String> {
+    let output = exec_output(program, args, input, seconds).await?;
+    if !output.status.success() {
         bail!(
             "{program} failed ({}): {}",
-            status.code().unwrap_or(-1),
-            err.chars().take(1500).collect::<String>()
+            output.status.code().unwrap_or(-1),
+            output.stderr.chars().take(1500).collect::<String>()
         );
     }
-    Ok(if err.is_empty() {
-        out
+    Ok(if output.stderr.is_empty() {
+        output.stdout
     } else {
-        format!("{out}\n{err}")
+        format!("{}\n{}", output.stdout, output.stderr)
     })
 }
 fn args(a: &[&str]) -> Vec<String> {
