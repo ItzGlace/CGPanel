@@ -48,7 +48,7 @@ def validate_contract(spec):
             for name in __import__('re').findall(r'{([^}]+)}',path):
                 assert any(p['name']==name and p['in']=='path' and p['required'] for p in op['parameters'])
             assert '200' in op['responses']
-    assert len(operation_ids)==len(set(operation_ids))==82
+    assert len(operation_ids)==len(set(operation_ids))==83
     def walk(value):
         if isinstance(value,dict):
             if '$ref' in value:
