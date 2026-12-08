@@ -952,6 +952,7 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
         }
         "runtime_configure" => workspace_agent::runtime(reg, &op).await,
         "ide_configure" => workspace_agent::ide(reg, &op).await,
+        "ide_address" => workspace_agent::ide_address(reg, &op).await,
         "ide_status" => workspace_agent::ide_status(reg, &op).await,
         "ide_password" => {
             let i = owned(reg, &op, "apps")?;

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "CGPanel Administrator and Management API",
-    "version": "0.7.3",
+    "version": "0.7.4",
     "description": "Community alpha. Session + CSRF or administrator bearer tokens. See docs/API.md for operational boundaries.",
     "license": {
       "name": "AGPL-3.0-or-later",
@@ -225,6 +225,70 @@
             }
           }
         ]
+      }
+    },
+    "/api/v4/ide/{id}/address": {
+      "post": {
+        "operationId": "post_api_v4_ide_id_address",
+        "summary": "Set workspace IDE address",
+        "tags": [
+          "Workspace"
+        ],
+        "description": "Choose a domain attached to the owned application. An empty domain_id restores automatic selection. With cdn_https enabled, the launch URL uses standard HTTPS and the CDN must forward to HTTPS port 8443.",
+        "security": [
+          {
+            "SessionCookie": [],
+            "CsrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Job submissions return queued, not completion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Application errors usually return an error object. Framework/proxy errors may differ. See API guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "example": {
+                "domain_id": "domain_id",
+                "cdn_https": true
+              }
+            }
+          }
+        }
       }
     },
     "/api/v4/ide/{id}/password": {

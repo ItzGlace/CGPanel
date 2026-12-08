@@ -5,6 +5,7 @@ pub fn routes() -> Router<App> {
         .route("/v4/runtimes", get(catalog))
         .route("/v4/runtimes/{id}", get(runtime))
         .route("/v4/ide/{id}", get(ide))
+        .route("/v4/ide/{id}/address", post(ide_address))
         .route("/v4/ide/{id}/password", post(password))
         .route("/v4/updates", get(updates).post(update))
 }
@@ -59,6 +60,24 @@ async fn ide(
     }
     Ok(Json(
         host(&app, &user, "ide_status", &r.owner, &rid, json!({})).await?,
+    ))
+}
+async fn ide_address(
+    State(app): State<App>,
+    Extension(user): Extension<Identity>,
+    Path(rid): Path<String>,
+    Json(v): Json<Value>,
+) -> Api<Value> {
+    if user.api_token.is_some() {
+        return Err(forbidden());
+    }
+    let _write = app.writes.lock().await;
+    let r = owned(&app, &user, &rid).await?;
+    if r.kind != "apps" {
+        return Err(bad("Choose an application"));
+    }
+    Ok(Json(
+        host(&app, &user, "ide_address", &r.owner, &rid, v).await?,
     ))
 }
 async fn password(

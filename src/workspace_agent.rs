@@ -297,17 +297,65 @@ pub async fn git(reg: &Registry, op: &Operation) -> Result<Value> {
     }
     Ok(json!({"output":pod(&op.tenant,command,None,30).await?}))
 }
-fn ide_domain(reg: &Registry, op: &Operation) -> Option<String> {
-    reg.items
-        .values()
-        .filter(|i| i.kind == "domains" && i.tenant == op.tenant && s(&i.data, "app_id") == op.id)
-        .map(|i| s(&i.data, "name").to_owned())
-        .find(|name| cgpanel::domain(name))
+fn ide_domains<'a>(
+    reg: &'a Registry,
+    op: &'a Operation,
+) -> impl Iterator<Item = (&'a String, &'a str)> {
+    reg.items.iter().filter_map(|(id, item)| {
+        let name = s(&item.data, "name");
+        (item.kind == "domains"
+            && item.tenant == op.tenant
+            && s(&item.data, "app_id") == op.id
+            && cgpanel::domain(name))
+        .then_some((id, name))
+    })
+}
+fn ide_domain<'a>(
+    reg: &'a Registry,
+    op: &'a Operation,
+    item: &Item,
+) -> Option<(&'a String, &'a str)> {
+    let selected = s(&item.data, "ide_domain_id");
+    ide_domains(reg, op)
+        .find(|(id, _)| id.as_str() == selected)
+        .or_else(|| ide_domains(reg, op).next())
+}
+pub async fn ide_address(reg: &mut Registry, op: &Operation) -> Result<Value> {
+    let item = owned(reg, op, "apps")?;
+    let selected = op.data["domain_id"]
+        .as_str()
+        .context("Choose an IDE domain")?;
+    let cdn_https = op.data["cdn_https"].as_bool().unwrap_or(false);
+    ensure!(
+        selected.is_empty() || ide_domains(reg, op).any(|(id, _)| id.as_str() == selected),
+        "Choose a domain attached to this application"
+    );
+    ensure!(
+        !cdn_https || !selected.is_empty(),
+        "Choose a domain for CDN HTTPS"
+    );
+    let mut updated = item.clone();
+    updated.data["ide_domain_id"] = json!(selected);
+    updated.data["ide_cdn_https"] = json!(cdn_https);
+    render_ide_item(reg, op, &updated).await?;
+    reg.items.insert(op.id.clone(), updated);
+    ide_status(reg, op).await
 }
 pub async fn ide_status(reg: &Registry, op: &Operation) -> Result<Value> {
     let item = owned(reg, op, "apps")?;
-    let url = if let Some(domain) = ide_domain(reg, op) {
-        format!("https://{domain}:8443/")
+    let domains: Vec<_> = ide_domains(reg, op)
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    let selected = s(&item.data, "ide_domain_id");
+    let selected = if ide_domains(reg, op).any(|(id, _)| id.as_str() == selected) {
+        selected
+    } else {
+        ""
+    };
+    let cdn_https = !selected.is_empty() && item.data["ide_cdn_https"] == true;
+    let url = if let Some((_, domain)) = ide_domain(reg, op, item) {
+        let port = if cdn_https { "" } else { ":8443" };
+        format!("https://{domain}{port}/")
     } else {
         format!(
             "https://{}:{}/",
@@ -316,11 +364,14 @@ pub async fn ide_status(reg: &Registry, op: &Operation) -> Result<Value> {
         )
     };
     Ok(
-        json!({"installed":item.data["ide_installed"]==true,"enabled":item.data["ide_enabled"]==true,"url":url,"memory_mb":384,"tools":["Git source control","Integrated terminal","Open VSX extensions"],"routing":"Assigned domain on CDN-compatible HTTPS port 8443, isolated from the panel origin"}),
+        json!({"installed":item.data["ide_installed"]==true,"enabled":item.data["ide_enabled"]==true,"url":url,"domains":domains,"domain_id":selected,"cdn_https":cdn_https,"memory_mb":384,"tools":["Git source control","Integrated terminal","Open VSX extensions"],"routing":"Assigned domain on CDN-compatible HTTPS port 8443, isolated from the panel origin"}),
     )
 }
 pub async fn render_ide(reg: &Registry, op: &Operation) -> Result<()> {
     let item = owned(reg, op, "apps")?;
+    render_ide_item(reg, op, item).await
+}
+async fn render_ide_item(reg: &Registry, op: &Operation, item: &Item) -> Result<()> {
     if item.data["ide_enabled"] != true {
         return Ok(());
     }
@@ -337,17 +388,12 @@ pub async fn render_ide(reg: &Registry, op: &Operation) -> Result<()> {
         .find_map(|l| l.trim().strip_prefix("ssl_certificate_key "))
         .context("Panel key missing")?;
     let mut config=format!("server {{ listen {} ssl; listen [::]:{} ssl; server_name _; ssl_certificate {cert} ssl_certificate_key {key} ssl_protocols TLSv1.2 TLSv1.3; client_max_body_size 32m; location / {{ proxy_pass http://127.0.0.1:{port}; proxy_http_version 1.1; proxy_set_header Host $http_host; proxy_set_header X-Forwarded-Proto https; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $cg_connection; proxy_read_timeout 3600s; proxy_buffering off; }} }}\n",port+20000,port+20000);
-    if let Some(domain) = ide_domain(reg, op) {
-        let domain_item = reg
-            .items
-            .iter()
-            .find(|(_, i)| i.kind == "domains" && s(&i.data, "name") == domain)
-            .context("Domain missing")?;
-        let certificate = format!("/etc/letsencrypt/live/cgp_{}/fullchain.pem", domain_item.0);
+    if let Some((domain_id, domain)) = ide_domain(reg, op, item) {
+        let certificate = format!("/etc/letsencrypt/live/cgp_{domain_id}/fullchain.pem");
         let (cert, key) = if Path::new(&certificate).exists() {
             (
                 format!("{certificate};"),
-                format!("/etc/letsencrypt/live/cgp_{}/privkey.pem;", domain_item.0),
+                format!("/etc/letsencrypt/live/cgp_{domain_id}/privkey.pem;"),
             )
         } else {
             (cert.to_owned(), key.to_owned())
@@ -357,7 +403,11 @@ pub async fn render_ide(reg: &Registry, op: &Operation) -> Result<()> {
     let file = format!("/etc/nginx/cgpanel-ide/{}.conf", op.id);
     let old = tokio::fs::read_to_string(&file).await.ok();
     atomic(&file, &config, 0o644).await?;
-    if let Err(e) = run("nginx", &["-t"]).await {
+    let reload = async {
+        run("nginx", &["-t"]).await?;
+        run("systemctl", &["reload", "nginx"]).await
+    };
+    if let Err(e) = reload.await {
         if let Some(old) = old {
             atomic(&file, &old, 0o644).await?
         } else {
@@ -365,7 +415,6 @@ pub async fn render_ide(reg: &Registry, op: &Operation) -> Result<()> {
         }
         return Err(e);
     }
-    run("systemctl", &["reload", "nginx"]).await?;
     Ok(())
 }
 pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
@@ -518,4 +567,66 @@ pub async fn firewall(reg: &Registry) -> Result<()> {
     }
     exec("nft", args(&["-f", "-"]), Some(commands), 30).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod ide_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn workspace_ide_address_selects_the_owned_domain_and_falls_back_after_deletion() {
+        let mut reg = Registry::default();
+        let mut op = Operation {
+            action: "ide_address".into(),
+            tenant: "owner".into(),
+            id: "workspace".into(),
+            data: json!({"domain_id":"ide","cdn_https":true}),
+        };
+        reg.items.insert(
+            op.id.clone(),
+            Item {
+                tenant: op.tenant.clone(),
+                kind: "apps".into(),
+                data: json!({}),
+            },
+        );
+        for (id, tenant, app, name) in [
+            ("base", "owner", "workspace", "example.com"),
+            ("ide", "owner", "workspace", "ide.example.com"),
+            ("foreign", "other", "workspace", "other.example.com"),
+            ("other_app", "owner", "different", "different.example.com"),
+        ] {
+            reg.items.insert(
+                id.into(),
+                Item {
+                    tenant: tenant.into(),
+                    kind: "domains".into(),
+                    data: json!({"app_id":app,"name":name}),
+                },
+            );
+        }
+
+        assert_eq!(
+            ide_status(&reg, &op).await.unwrap()["url"],
+            "https://example.com:8443/"
+        );
+        let status = ide_address(&mut reg, &op).await.unwrap();
+        assert_eq!(status["url"], "https://ide.example.com/");
+        assert_eq!(status["domains"].as_array().unwrap().len(), 2);
+
+        op.data = json!({"domain_id":"foreign"});
+        assert!(ide_address(&mut reg, &op).await.is_err());
+        op.data = json!({"domain_id":"other_app"});
+        assert!(ide_address(&mut reg, &op).await.is_err());
+        assert_eq!(
+            ide_status(&reg, &op).await.unwrap()["url"],
+            "https://ide.example.com/"
+        );
+
+        reg.items.remove("ide");
+        let status = ide_status(&reg, &op).await.unwrap();
+        assert_eq!(status["url"], "https://example.com:8443/");
+        assert_eq!(status["domain_id"], "");
+        assert_eq!(status["cdn_https"], false);
+    }
 }

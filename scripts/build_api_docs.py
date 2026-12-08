@@ -95,6 +95,7 @@ endpoint('/api/v4/files/{id}','post','Workspace file operations','Workspace','Ow
 endpoint('/api/v4/runtimes','get','Approved runtime versions','Workspace','Version tracks available for per-application runtime jobs.')
 endpoint('/api/v4/runtimes/{id}','get','Current application runtime','Workspace','Owned application runtime, image and command.')
 endpoint('/api/v4/ide/{id}','get','Workspace IDE status','Workspace','Owned application code-server installation, state and separate-origin URL.')
+endpoint('/api/v4/ide/{id}/address','post','Set workspace IDE address','Workspace','Choose a domain attached to the owned application. An empty domain_id restores automatic selection. With cdn_https enabled, the launch URL uses standard HTTPS and the CDN must forward to HTTPS port 8443.',O,{"domain_id":"domain_id","cdn_https":True},session=True)
 endpoint('/api/v4/ide/{id}/password','post','Read workspace IDE password','Workspace','Session and CSRF only. Owned application must have its IDE enabled. Passwords never appear in job results.',O,{},session=True)
 endpoint('/api/v4/updates','get','Panel update status','Administration','Administrator only. Installed version, settings and latest updater state.')
 endpoint('/api/v4/updates','post','Configure or run panel updates','Administration','Administrator only. settings changes enabled; check/apply queue a root-owned system service.',obj({'action':enum('settings','check','apply'),'enabled':B},['action']),{'action':'settings','enabled':False})
