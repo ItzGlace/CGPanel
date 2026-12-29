@@ -15,17 +15,79 @@ def record(message):
     except OSError:pass  # A full logging filesystem must not prevent recovery.
     try:print(message,end='' if message.endswith('\n') else '\n',flush=True)
     except BrokenPipeError:sys.stdout=open(os.devnull,'w')
+
+
+class InstallStatus:
+    """Publish milestones even when dpkg, rather than the panel, invoked us."""
+
+    def __init__(self, directory, version, channel, installed_file):
+        self.path = directory / 'status.json'
+        self.version = version
+        tag = 'v' + version
+        try:
+            previous = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if (not isinstance(previous, dict) or previous.get('available') != tag
+                or previous.get('channel', channel) != channel):
+            previous = {}
+        if previous.get('state') != 'installing':
+            previous['started_at'] = int(time.time())
+        try:
+            previous['installed'] = installed_file.read_text().strip()
+        except OSError:
+            pass
+        previous.setdefault('started_at', int(time.time()))
+        previous.setdefault('release_url', 'https://github.com/ItzGlace/CGPanel/releases/tag/' + tag)
+        previous.pop('error', None)
+        previous.update(available=tag, channel=channel, state='installing')
+        self.data = previous
+        self.rollback = None
+
+    def publish(self, stage, progress, **changes):
+        self.data.update(stage=stage, progress=progress, **changes)
+        temporary = self.path.with_name('installer-status.tmp')
+        try:
+            temporary.write_text(json.dumps(self.data))
+            temporary.chmod(0o600)
+            temporary.replace(self.path)
+        except OSError:
+            # Losing progress must never prevent a rollback on a full filesystem.
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+            record('Could not write installer progress to ' + str(self.path) + '\n')
+
+    def complete(self):
+        self.publish('Health checks passed', 100, state='current',
+                     installed=self.version, updated_at=int(time.time()))
+
+    def fail(self, error):
+        # Subprocess output can contain credentials. Only expose fixed guidance.
+        stage = self.rollback or self.data.get('stage', 'Preparing installation')
+        if str(error).startswith('Not enough free disk space on '):
+            reason = 'Free disk space on the installation and snapshot filesystems before retrying.'
+        elif str(error).startswith('Background jobs are running'):
+            reason = 'Retry after background jobs finish.'
+        elif str(error).startswith('New panel did not pass its health check'):
+            reason = 'The new panel or broker failed its health check.'
+        elif isinstance(error, InstallInterrupted):
+            reason = 'Installation was interrupted.'
+        else:
+            reason = 'Installation failed.'
+        self.publish(stage, self.data.get('progress', 60), state='failed',
+                     error=reason + ' See ' + str(log_path) + ' for details.')
+
+
+status = None
+
+
 def report_exception(kind,error,tb):
     try:traceback.print_exception(kind,error,tb,file=transcript);transcript.flush()
     except OSError:pass
-    # The old wrapper may have exited with the SSH session. Do not leave its
-    # matching update stuck at "installing" when this installer has failed.
-    try:
-        status_path=log_root/'status.json';status=json.loads(status_path.read_text())
-        if status.get('state')=='installing' and status.get('available')=='v'+version:
-            status.update(state='failed',error='Release installation failed; see '+str(log_path))
-            temporary=log_root/'installer-status.tmp';temporary.write_text(json.dumps(status));temporary.replace(status_path)
-    except (OSError,ValueError,NameError):pass
+    if status is not None:
+        status.fail(error)
     sys.__excepthook__(kind,error,tb)
 sys.excepthook=report_exception
 record('\nCGPanel installer started '+time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime())+'\nLog: '+str(log_path)+'\n')
@@ -39,6 +101,11 @@ binary_names=['cgpanel','cgpanel-agent','cgpanel-workspace','cgpanel-egress','cg
 config_paths=['/etc/cgpanel','/etc/nginx','/etc/postfix','/etc/dovecot','/etc/rspamd','/etc/ssh',
  '/etc/pam.d/cgpanel-ftps','/etc/vsftpd.conf','/etc/fstab','/etc/systemd/system/vsftpd.service.d',
  '/etc/logrotate.d/cgpanel-waf','/usr/local/lib/cgpanel']
+timer = 'cgpanel-auto-update.timer'
+config_paths.extend('/etc/systemd/system/' + unit for unit in (
+    'cgpanel-update-check.service', 'cgpanel-update.service', 'cgpanel-auto-update.service',
+    timer, 'timers.target.wants/' + timer,
+))
 config_saved=False
 database_saved=False
 services_stopped=False
@@ -52,6 +119,10 @@ def cancel_install(signum,frame):
     if services_stopped:raise InstallInterrupted('Installation interrupted by '+cancelled_signal)
     record('Cancellation requested ('+cancelled_signal+'); waiting for the current preparation step to finish before exiting\n')
 for signum in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):signal.signal(signum,cancel_install)
+status = InstallStatus(log_root, version, 'apt' if os.environ.get('CGPANEL_APT_CONTEXT') == '1' else 'github',
+                       pathlib.Path('/etc/cgpanel/version'))
+status.publish('Checking disk space and dependencies', 60)
+timer_active = subprocess.run(['systemctl', 'is-active', '--quiet', timer]).returncode == 0
 active_services=[name for name in ['nginx','ssh','vsftpd','postfix','dovecot','rspamd','redis-server']
  if subprocess.run(['systemctl','is-active','--quiet',name]).returncode==0]
 
@@ -161,6 +232,7 @@ record('Checking free disk space for staging, recovery and system headroom\n')
 storage_preflight(stage_binaries=True)
 run('python3',str(payload/'deploy/setup-v0.5.py'),str(payload),'--dependencies-only',timeout=1500)
 if cancelled_signal:raise InstallInterrupted('Installation cancelled before stopping services ('+cancelled_signal+')')
+status.publish('Creating recovery snapshot', 70)
 snapshot.mkdir(mode=0o700)
 staged_binaries={}
 try:
@@ -193,12 +265,14 @@ try:
     shutil.copytree('/etc/cgpanel',snapshot/'etc-cgpanel',symlinks=True)
     with tarfile.open(snapshot/'host-config.tar','w') as archive:
         for name in config_paths:
-            if pathlib.Path(name).exists():archive.add(name,arcname=name.lstrip('/'),recursive=True)
+            if pathlib.Path(name).exists() or pathlib.Path(name).is_symlink():
+                archive.add(name,arcname=name.lstrip('/'),recursive=True)
     firewall=run('nft','list','table','inet','cgpanel',capture=True).stdout
     (snapshot/'firewall.nft').write_text(firewall)
     (snapshot/'active-services.json').write_text(json.dumps(active_services))
     config_saved=True
 
+    status.publish('Activating binaries and configuration', 80)
     for name in binary_names:
         record('Activating binary: '+name+'\n')
         old=pathlib.Path('/usr/local/bin')/name
@@ -207,6 +281,7 @@ try:
     configuration_started=True
     run('python3',str(payload/'deploy/setup-v0.4.py'),str(payload),timeout=1500)
     pathlib.Path('/etc/cgpanel/version').write_text(version+'\n')
+    status.publish('Checking panel and broker health', 90)
     record('Starting installed services and checking health\n')
     run('systemctl','start','cgpanel-agent','cgpanel')
     last_error=None
@@ -220,13 +295,17 @@ try:
             if detail!=last_error:record('Waiting for readiness: '+detail+'\n');last_error=detail
         time.sleep(1)
     else:raise RuntimeError('New panel did not pass its health check: '+str(last_error))
-    run('systemctl','is-active','--quiet','cgpanel','cgpanel-agent')
+    # With multiple units systemctl succeeds if *any* of them is active.
+    for service in ('cgpanel', 'cgpanel-agent'):
+        run('systemctl', 'is-active', '--quiet', service)
     downtime=round(time.monotonic()-downtime_started,3)
     (snapshot/'outcome.json').write_text(json.dumps({'version':version,'panel_interruption_seconds':downtime,'website_containers_stopped':False}))
     record('Installed '+version+'; recovery snapshot: '+str(snapshot)+'; panel interruption seconds: '+str(downtime)+'\n')
 except Exception as error:
     if not services_stopped:raise
     for signum in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):signal.signal(signum,signal.SIG_IGN)
+    status.rollback = 'Rollback incomplete. Check panel services and the recovery snapshot.'
+    status.publish('Restoring the previous installation', status.data['progress'])
     # Release unused staging space before trying to log or restore anything.
     for staged in staged_binaries.values():staged.unlink(missing_ok=True)
     if not config_saved:(snapshot/'host-config.tar').unlink(missing_ok=True)
@@ -245,6 +324,8 @@ except Exception as error:
         shutil.chown('/var/lib/cgpanel/panel.db',user='cgpanel',group='cgpanel')
     if configuration_started and (snapshot/'registry.json').exists():copy_atomic(snapshot/'registry.json',pathlib.Path('/var/lib/cgpanel-agent/registry.json'))
     if config_saved and configuration_started:
+        if not timer_active:
+            subprocess.run(['systemctl', 'stop', timer], timeout=60)
         for name in config_paths:
             path=pathlib.Path(name)
             if path.is_symlink() or path.is_file():path.unlink()
@@ -252,12 +333,24 @@ except Exception as error:
         with tarfile.open(snapshot/'host-config.tar') as archive:
             archive.extractall('/',filter='fully_trusted')  # Locally created root-only recovery archive.
         subprocess.run(['systemctl','daemon-reload'],timeout=60)
+        if timer_active:
+            subprocess.run(['systemctl', 'start', timer], timeout=60)
         subprocess.run(['nft','-f','-'],input='delete table inet cgpanel\n'+(snapshot/'firewall.nft').read_text(),text=True,check=True,timeout=30)
         for service in active_services:
-            subprocess.run(['systemctl','reload-or-restart',service],timeout=90)
+            # Never fall back to restarting SSH during a remote recovery.
+            subprocess.run(['systemctl','reload' if service == 'ssh' else 'reload-or-restart',service],timeout=90)
         for service in set(['vsftpd','postfix','dovecot','rspamd','redis-server'])-set(active_services):
             subprocess.run(['systemctl','stop',service],timeout=90)
-    subprocess.run(['systemctl','start','cgpanel-agent','cgpanel'],timeout=90)
+    subprocess.run(['systemctl','start','cgpanel-agent','cgpanel'],timeout=90,check=True)
+    for service in ('cgpanel', 'cgpanel-agent'):
+        subprocess.run(['systemctl', 'is-active', '--quiet', service], timeout=30, check=True)
+    status.rollback = 'Previous installation restored'
     raise
 finally:
     for staged in staged_binaries.values():staged.unlink(missing_ok=True)
+
+# Once activation and health checks have committed, a late cancellation must
+# not revert a healthy installation while its final status is being published.
+for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    signal.signal(signum, signal.SIG_IGN)
+status.complete()
