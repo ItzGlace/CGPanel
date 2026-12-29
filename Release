@@ -3,7 +3,7 @@ Label: CGPanel stable
 Suite: stable
 Architectures: amd64
 Description: CGPanel for Ubuntu 24.04 amd64
-Date: Tue, 29 Dec 2026 19:11:21 GMT
+Date: Tue, 29 Dec 2026 19:41:13 GMT
 SHA256:
- 3209fd9f0fa7b1a373751c984b067ec49a1a1b51a46bf807eae1679cc1f19c16 1098 Packages
- 190578e5e6519c83c525c2e956ea91621d4c1d750c515ffc3eee2578e2d5de92 683 Packages.gz
+ b5fd563b21d2f47659bbcbed17e5511f166d76a235d45d85d4333c5f0b5c5a47 1098 Packages
+ 61b6f03141955f71d464ca3f97876b96bdc159cea21c9613fd718422e6f84dcc 682 Packages.gz
