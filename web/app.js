@@ -1006,11 +1006,26 @@ async function create(kind = current) {
             throw Error("Environment variables must be valid JSON.");
           }
         }
-        const result = await api(
-          kind === "users" ? "/users" : "/resources/" + kind,
-          "POST",
-          v,
-        );
+        let result, release, status;
+        if (kind === "apps") {
+          const owner = v.owner || me.id;
+          status = document.createElement("p");
+          status.setAttribute("role", "status");
+          status.className = "mr-auto text-xs";
+          status.textContent = "Requesting deployment…";
+          $("#dialog-submit").parentElement.prepend(status);
+          release = live.subscribe("jobs", jobs => {
+            const job = jobs.find(j => j.kind === "deployment" && j.status === "running" &&
+              j.owner === owner && j.deployment_name === v.name);
+            if (job) status.textContent = job.stage || "Deploying application…";
+          });
+        }
+        try {
+          result = await api(kind === "users" ? "/users" : "/resources/" + kind, "POST", v);
+        } finally {
+          release?.();
+          status?.remove();
+        }
         $("#dialog").close();
         if (kind === "users") userList = [];
         await render();

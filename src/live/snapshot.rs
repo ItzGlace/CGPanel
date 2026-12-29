@@ -84,7 +84,9 @@ fn tail(text: &str) -> &str {
 async fn jobs(app: &App, user: &Identity) -> Result<Vec<Value>, Error> {
     // Don't broadcast payloads, errors or result objects. They may contain secrets.
     let rows = sqlx::query(
-        "SELECT id,owner,kind,substr(target,1,128) AS target,status,created,started,finished
+        "SELECT id,owner,kind,substr(target,1,128) AS target,status,created,started,finished,
+         CASE WHEN kind='deployment' AND json_valid(result)
+              THEN substr(json_extract(result, '$.name'), 1, 64) END AS deployment_name
          FROM jobs WHERE owner=? OR ?='admin' ORDER BY created DESC LIMIT 100",
     )
     .bind(&user.id)
@@ -92,6 +94,7 @@ async fn jobs(app: &App, user: &Identity) -> Result<Vec<Value>, Error> {
     .fetch_all(&app.db)
     .await?;
     let mut jobs: Vec<Value> = rows.iter().map(|row|json!({
+        "deployment_name":row.get::<Option<String,_>>("deployment_name"),
         "id": row.get::<String,_>("id"), "owner": row.get::<String,_>("owner"),
         "kind": row.get::<String,_>("kind"), "target": row.get::<String,_>("target"),
         "status": row.get::<String,_>("status"), "created": row.get::<i64,_>("created"),
