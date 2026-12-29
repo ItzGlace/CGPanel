@@ -84,20 +84,33 @@ export function features(ctx) {
     location.hash = "jobs";
   }
   function sparkline(checks) {
-    if (!checks.length)
-      return empty("Monitoring samples will appear after the first check.");
-    const samples = [...checks].reverse(),
-      max = Math.max(100, ...samples.map((s) => s.latency_ms));
-    const points = samples
-      .map(
-        (v, i) =>
-          `${30 + (i / Math.max(1, samples.length - 1)) * 600},${150 - (v.latency_ms / max) * 110}`,
-      )
-      .join(" ");
-    return `<svg viewBox="0 0 650 185" role="img" aria-label="Response time in milliseconds over the latest monitoring samples" class="w-full"><path d="M30 20V150H630" class="fill-none stroke-slate-200"/><polyline points="${points}" class="fill-none stroke-emerald-500" stroke-width="2.5"/><text x="30" y="175" class="fill-slate-400 text-[11px]">Earlier</text><text x="587" y="175" class="fill-slate-400 text-[11px]">Latest</text><text x="34" y="18" class="fill-slate-500 text-[11px]">${max} ms</text></svg>`;
+    if (!checks.length) return empty("Response times will appear after the first check.");
+    const samples = [...checks].reverse();
+    const max = Math.max(100, ...samples.map(s => s.latency_ms));
+    const x = i => samples.length === 1 ? 300 : 600 * i / (samples.length - 1);
+    const y = v => 140 - 130 * v.latency_ms / max;
+    // A failed probe stores zero latency. Keep a gap instead of implying a fast response.
+    const line = samples.map((v,i) => !v.status ? "" :
+      `${samples[i-1]?.status ? "L" : "M"}${x(i)} ${y(v)}`).join(" ");
+    const points = samples.map((v,i) =>
+      `<circle cx="${x(i)}" cy="${v.status ? y(v) : 140}" r="${v.status ? 2 : 4}" fill="${v.status ? "var(--accent)" : "var(--danger)"}">
+         <title>${date(v.at)} · ${v.status ? v.latency_ms + " ms" : "No response"}</title></circle>`
+    ).join("");
+    return `<figure class="probe-chart">
+      <figcaption>${samples.length} recent checks · Scale 0–${max} ms${samples.some(v=>!v.status)?" · Red dots indicate a failed connection":""}</figcaption>
+      <svg viewBox="-6 0 612 150" role="img" aria-label="Response time in milliseconds, oldest check first">
+        <path d="M0 10H600M0 75H600M0 140H600" stroke="var(--line)" fill="none"/>
+        <path d="${line}" stroke="var(--accent)" stroke-width="2" fill="none"/>${points}
+      </svg>
+      <div class="flex flex-wrap justify-between gap-2"><span>${date(samples[0].at)}</span><span>${date(samples.at(-1).at)}</span></div>
+    </figure>`;
   }
+  let monitorRevision=0;
   async function monitoring() {
-    domains = await api("/resources/domains");
+    const revision=++monitorRevision;
+    const available = await api("/resources/domains");
+    if (revision!==monitorRevision || getCurrent()!=="monitoring") return;
+    domains = available;
     if (!domains.length) {
       panel().innerHTML = note(
         "Assign a domain to an application before enabling website monitoring.",
@@ -108,6 +121,7 @@ export function features(ctx) {
       data = await api("/v2/monitor/" + selected),
       settings = data.settings,
       latest = data.checks[0];
+    if (revision!==monitorRevision || getCurrent()!=="monitoring") return;
     const uptime = data.last_day.samples
       ? ((data.last_day.up / data.last_day.samples) * 100).toFixed(2) + "%"
       : "No samples";
@@ -117,7 +131,7 @@ export function features(ctx) {
         button("Configure", "monitor-config", selected, true) +
           button("Refresh", "refresh"),
       ) +
-      `<div class="mb-6 grid gap-4 sm:grid-cols-3">${card("Current status", badge(settings.state) + `<p class="mt-3 text-xs text-slate-400">${latest ? date(latest.at) : "Awaiting first check"}</p>`)}${card("Availability · 24 hours", `<p class="text-3xl font-medium text-forest">${uptime}</p><p class="mt-3 text-xs text-slate-400">${data.last_day.samples} checks from this server</p>`)}${card("Latest response", `<p class="text-3xl font-medium text-forest">${latest?.latency_ms || 0}<span class="ml-2 text-sm text-slate-400">ms</span></p><p class="mt-3 text-xs text-slate-400">${latest ? "HTTP " + latest.status : "No measurements yet"}</p>`)}</div>` +
+      `<div class="mb-6 grid gap-4 sm:grid-cols-3">${card("Current status", badge(settings.enabled ? settings.state : "disabled") + `<p class="mt-3 text-xs text-slate-400">${latest ? date(latest.at) : "Awaiting first check"}</p>`)}${card("Availability · 24 hours", `<p class="text-3xl font-medium text-forest">${uptime}</p><p class="mt-3 text-xs text-slate-400">${data.last_day.samples} checks from this server</p>`)}${card("Latest response", `<p class="text-3xl font-medium text-forest">${latest?.status ? latest.latency_ms+'<span class="ml-2 text-sm text-slate-400">ms</span>' : '—'}</p><p class="mt-3 text-xs text-slate-400">${latest?.status ? "HTTP " + latest.status : latest ? "No response" : "No measurements yet"}</p>`)}</div>` +
       card("Response time", sparkline(data.checks)) +
       `<section id="security-signals" class="mb-5 rounded-xl border border-slate-200 bg-white p-5 text-xs text-slate-500">Loading security signals…</section>` +
       card(
@@ -131,7 +145,7 @@ export function features(ctx) {
                   row([
                     date(c.at),
                     c.status || "—",
-                    c.latency_ms + " ms",
+                    c.status ? c.latency_ms + " ms" : "—",
                     c.error
                       ? esc(c.error)
                       : badge(
@@ -140,12 +154,12 @@ export function features(ctx) {
                   ]),
                 ),
             )
-          : empty("Enable monitoring to begin."),
+          : empty(settings.enabled ? "Waiting for the first scheduled check." : "Enable monitoring to begin."),
       ) +
       note(
         "An incident is opened after two failed checks. Configured Telegram and email destinations receive outage and recovery messages. Suspected-abuse alerts have a one-hour cooldown. Availability reflects checks from this server, not a global monitoring network.",
       );
-    try{const security=await api('/v2/monitor/'+selected+'/security');const target=$('#security-signals');if(target)target.innerHTML='<h2 class="mb-4 text-sm font-semibold text-slate-800">Security signals · last five minutes</h2><p>'+Number(security.samples||0)+' sampled requests · '+Number(security.rejected||0)+' rejected · '+(security.database_journal_available?Number(security.database_auth_failures||0)+' database login failures':'Database log coverage unavailable')+'</p><p class="mt-3 leading-6">'+esc(security.note||'')+'</p><p class="mt-2 leading-6">'+esc(security.database_scope||'')+'</p>'}catch(error){const target=$('#security-signals');if(target)target.textContent='Security signals unavailable: '+error.message}
+    try{const security=await api('/v2/monitor/'+selected+'/security');const target=$('#security-signals');if(target&&revision===monitorRevision)target.innerHTML='<h2 class="mb-4 text-sm font-semibold text-slate-800">Security signals · last five minutes</h2><p>'+Number(security.samples||0)+' sampled requests · '+Number(security.rejected||0)+' rejected · '+(security.database_journal_available?Number(security.database_auth_failures||0)+' database login failures':'Database log coverage unavailable')+'</p><p class="mt-3 leading-6">'+esc(security.note||'')+'</p><p class="mt-2 leading-6">'+esc(security.database_scope||'')+'</p>'}catch(error){const target=$('#security-signals');if(target&&revision===monitorRevision)target.textContent='Security signals unavailable: '+error.message}
 
   }
   async function monitorConfig(id) {
@@ -295,7 +309,7 @@ export function features(ctx) {
               "No visits recorded yet. Follow the tracking status above to complete setup.",
             ),
       ) +
-      `<div class="grid gap-5 lg:grid-cols-2">${card(data.heatmap.kind==='move'?"Pointer heatmap":"Click heatmap", `<div class="mb-4 flex flex-wrap gap-3"><select id="heatmap-path" class="max-w-full rounded-lg border border-slate-200 px-3 py-2 text-xs">${[...new Set([data.heatmap.path, ...data.pages.map((p) => p.path)])].map((p) => `<option value="${esc(p)}" ${p === data.heatmap.path ? "selected" : ""}>${esc(p || "/")}</option>`).join("")}</select><select id="heatmap-viewport" class="rounded-lg border border-slate-200 px-3 py-2 text-xs"><option ${viewport === "desktop" ? "selected" : ""}>desktop</option><option ${viewport === "mobile" ? "selected" : ""}>mobile</option></select></div><label class="mb-4 block text-xs">Hotspot type<select id="heatmap-kind" class="ml-3 rounded-lg border border-slate-200 p-2"><option value="click">Clicks</option><option value="move" ${data.heatmap.kind === "move" ? "selected" : ""}>Mouse movement</option></select></label><div class="grid grid-cols-10 gap-1" role="img" aria-label="Click concentration by relative page position; darker cells mean more clicks">${cells}</div><p class="mt-3 text-xs text-slate-500">Top to bottom of the page · darker means more clicks. Layout changes can shift historical positions.</p>`)}${card(
+      `<div class="grid gap-5 lg:grid-cols-2">${card(data.heatmap.kind==='move'?"Pointer heatmap":"Click heatmap", `<div class="mb-4 flex flex-wrap gap-3"><select aria-label="Heatmap page" id="heatmap-path" class="max-w-full rounded-lg border border-slate-200 px-3 py-2 text-xs">${[...new Set([data.heatmap.path, ...data.pages.map((p) => p.path)])].map((p) => `<option value="${esc(p)}" ${p === data.heatmap.path ? "selected" : ""}>${esc(p || "/")}</option>`).join("")}</select><select aria-label="Device type" id="heatmap-viewport" class="rounded-lg border border-slate-200 px-3 py-2 text-xs"><option ${viewport === "desktop" ? "selected" : ""}>desktop</option><option ${viewport === "mobile" ? "selected" : ""}>mobile</option></select></div><label class="mb-4 block text-xs">Hotspot type<select id="heatmap-kind" class="ml-3 rounded-lg border border-slate-200 p-2"><option value="click">Clicks</option><option value="move" ${data.heatmap.kind === "move" ? "selected" : ""}>Mouse movement</option></select></label><div class="grid grid-cols-10 gap-1" role="img" aria-label="Sample concentration by relative page position. Darker cells mean more samples.">${cells}</div><p class="mt-3 text-xs text-slate-500">Top to bottom of the page · darker means more samples. Layout changes can shift historical positions.</p>`)}${card(
         "Most clicked elements",
         data.targets.length
           ? table(
@@ -514,7 +528,9 @@ export function features(ctx) {
       api("/v2/backups" + ownerQuery()),
       api("/resources/apps"),
     ]);
-    const plans = await api("/v2/backup-plans");
+    const plans = (await api("/v2/backup-plans")).filter(p=>p.owner===owner);
+    const newest = Math.max(...backups.map(b=>b.created),0);
+    const total = backups.reduce((sum,b)=>sum+b.bytes,0);
     panel().innerHTML =
       toolbar(
         account,
@@ -524,6 +540,11 @@ export function features(ctx) {
       note(
         "A .cgp archive contains website files, logical database dumps, application configuration, domains and DNS records. It can contain passwords and API keys. Only send it to storage you control.",
       ) +
+      `<dl class="backup-overview">
+        <div><dt>Local archives</dt><dd>${backups.length}</dd></div>
+        <div><dt>Archive storage</dt><dd>${size(total)}</dd></div>
+        <div><dt>Latest archive</dt><dd>${date(newest)}</dd></div>
+      </dl>` +
       card(
         "Full backups",
         backups.length
@@ -560,9 +581,7 @@ export function features(ctx) {
         plans.length
           ? table(
               ["Application", "Cron / timezone", "Next run", "Actions"],
-              plans
-                .filter((p) => p.owner === owner)
-                .map((p) =>
+              plans.map((p) =>
                   row([
                     esc(
                       apps.find((a) => a.id === p.app_id)?.name ||
@@ -682,7 +701,7 @@ export function features(ctx) {
       (domains.length
         ? card(
             "Certificate and renewal",
-            `<div class="mb-4 flex gap-3">${badge(data.installed ? "active" : "not installed")}${badge(data.renewal_timer_active ? "renewal timer active" : "renewal timer unavailable")}</div><pre class="overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-4 text-xs leading-6 text-slate-600">${esc(data.certificate || "No certificate installed for this domain.")}</pre><p class="mt-4 text-xs text-slate-500">${esc(data.last_renewal_run || "")}</p>`,
+            `<div class="mb-4 flex flex-wrap gap-3">${badge(data.installed ? "active" : "not installed")}${badge(data.renewal_timer_active ? "renewal timer active" : "renewal timer unavailable")}</div><pre class="overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-4 text-xs leading-6 text-slate-600">${esc(data.certificate || "No certificate installed for this domain.")}</pre><p class="mt-4 text-xs text-slate-500">${esc(data.last_renewal_run || "")}</p>`,
           )
         : card(
             "Domain certificates",
@@ -1040,6 +1059,7 @@ export function features(ctx) {
         const storage = (await connections()).filter((i) =>
           ["telegram", "ssh", "s3"].includes(i.type),
         );
+        if (!storage.length) throw new Error("Add an S3, SSH or Telegram destination in Integrations before sending.");
         modal(
           "Send backup",
           select(
