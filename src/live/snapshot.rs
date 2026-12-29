@@ -97,14 +97,12 @@ async fn jobs(app: &App, user: &Identity) -> Result<Vec<Value>, Error> {
         "status": row.get::<String,_>("status"), "created": row.get::<i64,_>("created"),
         "started": row.get::<Option<i64>,_>("started"), "finished": row.get::<Option<i64>,_>("finished"),
     })).collect();
-    let mut running = jobs
-        .iter_mut()
-        .filter(|j| {
-            j["status"] == "running"
-                && matches!(text(j, "kind"), "runtime" | "deployment" | "ide" | "egress")
-        })
-        .peekable();
-    if running.peek().is_some() {
+    let active = |j: &Value| {
+        j["status"] == "running"
+            && matches!(text(j, "kind"), "runtime" | "deployment" | "ide" | "egress")
+    };
+    // Do not carry a borrowing iterator across the broker await.
+    if jobs.iter().any(active) {
         if let Some(status) = sample(
             app,
             "deployment_status",
@@ -114,7 +112,7 @@ async fn jobs(app: &App, user: &Identity) -> Result<Vec<Value>, Error> {
         )
         .await
         {
-            for job in running {
+            for job in jobs.iter_mut().filter(|j| active(j)) {
                 if let Some(record) = status["deployments"].as_array().and_then(|entries| {
                     entries
                         .iter()
@@ -149,7 +147,10 @@ async fn app_metrics(app: &App, user: &Identity) -> Result<(Vec<Value>, bool), E
     let mut partial = rows.len() > 128;
     let mut output = Vec::new();
     for chunk in authorized.chunks(64) {
-        let mut ids: HashSet<&str> = chunk.iter().map(|item| text(item, "id")).collect();
+        let mut ids: HashSet<String> = chunk
+            .iter()
+            .map(|item| text(item, "id").to_owned())
+            .collect();
         let result = sample(app, "app_metrics", &user.id, "apps", json!({"apps":chunk})).await;
         if let Some(rows) = result.as_ref().and_then(|r| r["applications"].as_array()) {
             for item in rows {
@@ -255,8 +256,9 @@ pub(super) async fn read(app: &App, user: &Identity, sub: &Subscription) -> Resu
     } else {
         None
     };
+    let log_owner = owner.as_deref();
     let (metrics, list, updates, logs) = tokio::join!(
-        async {
+        async move {
             if !sub.has(Topic::Metrics) {
                 return None;
             }
@@ -265,21 +267,21 @@ pub(super) async fn read(app: &App, user: &Identity, sub: &Subscription) -> Resu
                 host_metrics(app, user)
             ))
         },
-        async {
+        async move {
             if sub.has(Topic::Jobs) || sub.has(Topic::Alerts) {
                 jobs(app, user).await
             } else {
                 Ok(Vec::new())
             }
         },
-        async {
+        async move {
             if !sub.has(Topic::Updates) {
                 return None;
             }
             sample(app, "update_status", &user.id, &user.id, json!({})).await
         },
-        async {
-            if let (Some(owner), Some(rid)) = (owner.as_ref(), sub.app_id.as_ref()) {
+        async move {
+            if let (Some(owner), Some(rid)) = (log_owner, sub.app_id.as_ref()) {
                 return sample(app, "logs_app", owner, rid, json!({})).await;
             }
             None
