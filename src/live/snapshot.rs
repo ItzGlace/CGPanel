@@ -94,7 +94,7 @@ async fn jobs(app: &App, user: &Identity) -> Result<Vec<Value>, Error> {
     .fetch_all(&app.db)
     .await?;
     let mut jobs: Vec<Value> = rows.iter().map(|row|json!({
-        "deployment_name":row.get::<Option<String,_>>("deployment_name"),
+        "deployment_name":row.get::<Option<String>,_>("deployment_name"),
         "id": row.get::<String,_>("id"), "owner": row.get::<String,_>("owner"),
         "kind": row.get::<String,_>("kind"), "target": row.get::<String,_>("target"),
         "status": row.get::<String,_>("status"), "created": row.get::<i64,_>("created"),
