@@ -9,7 +9,9 @@ Open **Databases** to create a MySQL or PostgreSQL database and see storage tota
 - **Empty table** removes all rows and keeps structure. **Drop table** removes structure and data. Both require the exact table name. Dependent tables are never automatically cascaded. Back up first.
 - **SQL** executes one statement as the database's own role, with a 15-second engine timeout and at most 500 rows / 1 MiB. Truncated SQL results are rolled back. Binary editing, large imports and advanced engine features should use a database client through the configured access policy.
 
-Updates reject a row that changed after you opened it. Refresh and review the new value before editing again. Database requests cannot access another panel database or obtain host administrator privileges.
+Updates reject a row that changed after you opened it. Refresh and review the new value before editing again. For a failed catalog or table load, use **Retry** or select another database. Changing the view or dismissing a dialog does not cancel a write already sent to the server. Return to the original database and refresh it before retrying a write. Refreshing the catalog resets sorting and pagination.
+
+**Export this page** downloads only the rows visible in Browse. The CSV substitutes `[binary]` for binary cells, writes NULL as an empty field and protects formula prefixes for spreadsheets. Use a database client for lossless export and bulk import. Studio has no CSV import action. Database requests use the selected database’s role.
 
 Storage uses decimal units: 1 KB = 1,000 bytes, 1 MB = 1,000,000 bytes, then GB/TB/PB/EB. Hover over a size for exact bytes. MySQL values are engine table/index estimates and can lag changes; PostgreSQL database totals include storage overhead. Views generally have no independent storage. Table row counts are estimates; navigation uses actual query results.
 
