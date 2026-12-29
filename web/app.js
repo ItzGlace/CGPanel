@@ -5,6 +5,7 @@ import { workspaceTools } from "/workspace.js";
 import { features } from "/features.js";
 import { live, runConsole } from "/live.js";
 import { documentation } from "/documentation.js";
+import { allocationControls, allocationValues } from "/allocations.js";
 import { icon as glyph } from "/icons.js";
 ("use strict");
 const $ = (q, root = document) => root.querySelector(q);
@@ -360,9 +361,12 @@ async function render() {
       `<div class="info-box mb-5 rounded-xl border px-5 py-4 text-xs leading-6 warning-box border-amber-200/60 bg-amber-50/60 text-amber-900/65">${esc(e.message)}</div>`;
   }
 }
-function budgetSummary(budget){return (budget.server_storage?.pressure?'<p role="alert" class="mb-4 rounded-xl bg-amber-50 p-4 text-xs text-amber-900">Server storage reserve is low. Ask the administrator to free space before growing workspaces.</p>':'')+'<div class="mb-5 grid grid-cols-3 gap-3">'+[['memory_mb','RAM','MiB',1],['cpu_millis','CPU','cores',1000],['disk_mb','Disk','MiB',1]].map(([key,label,unit,scale])=>'<div class="rounded-xl border border-emerald-100 bg-white/70 p-4"><p class="text-xs text-slate-500">'+label+' available</p><p class="mt-2 text-lg font-semibold">'+(budget.free[key]/scale)+' <span class="text-xs font-normal">'+unit+'</span></p><p class="mt-1 text-[10px] text-slate-400">'+(budget.allocated[key]/scale)+' / '+(budget.total[key]/scale)+' allocated</p></div>').join('')+'</div>'}
-async function editBudget(uid){const budget=await api('/v5/users/'+uid+'/budget');modal('Account resource budget',budgetSummary(budget)+input('memory_mb','Total RAM (MiB)','number','Includes running IDE reservations.',budget.total.memory_mb)+input('cpu_millis','Total CPU (millicores)','number','1000 = one CPU core.',budget.total.cpu_millis)+input('disk_mb','Total workspace disk (MiB)','number',budget.disk_scope,budget.total.disk_mb),'Save budget',async value=>{await api('/v5/users/'+uid+'/budget','POST',Object.fromEntries(Object.entries(value).map(([k,v])=>[k,Number(v)])));$('#dialog').close();toast('Account resource budget saved.')})}
-document.addEventListener('click',e=>{const button=e.target.closest('[data-budget]');if(button)editBudget(button.dataset.budget).catch(e=>toast(e.message))});
+const allocations = allocationControls({api, esc, modal, ownerName, getMe: () => me, toast, render, glyph});
+const budgetSummary = allocations.summary;
+document.addEventListener("click", event => {
+  const button = event.target.closest("[data-budget]");
+  if (button) allocations.editBudget(button.dataset.budget).catch(error => toast(error.message));
+});
 async function servicesPage(){
   const apps=await api('/resources/apps');const entries=await Promise.all(apps.map(async app=>({app,info:await api('/v5/apps/'+app.id+'/services')})));
   $('#content').innerHTML='<div class="grid gap-5 xl:grid-cols-2">'+entries.map(({app,info})=>'<section class="rounded-2xl border border-white/80 bg-white/75 p-6"><h2 class="text-lg font-semibold">'+esc(app.name)+'</h2><div class="my-5 grid grid-cols-2 gap-3"><div class="rounded-xl bg-emerald-50 p-4 text-sm">SFTP · '+(info.sftp?'Enabled':'Disabled')+'<p class="mt-2 text-xs text-slate-500">SSH · Port 22</p></div><div class="rounded-xl bg-emerald-50 p-4 text-sm">FTPS · '+(info.ftps?'Enabled':'Disabled')+'<p class="mt-2 text-xs text-slate-500">Explicit TLS · Port 21</p></div></div><dl class="space-y-2 text-xs text-slate-600"><div>Host: <code>'+esc(info.host)+'</code></div><div>Username: <code>'+esc(info.username)+'</code></div><div>Directory: <code>'+esc(info.directory)+'</code></div></dl><p class="my-5 text-xs leading-6 text-slate-500">'+esc(info.note)+' Use the server IP in your transfer client; ordinary Cloudflare proxying does not carry FTP or SSH.</p><div class="flex gap-3"><button data-service="'+app.id+'" class="rounded-xl bg-forest px-4 py-2.5 text-xs text-white">Manage access</button><button data-transfer-rotate="'+app.id+'" class="rounded-xl border border-slate-200 px-4 py-2.5 text-xs">Reset password</button></div></section>').join('')+'</div>';
@@ -596,6 +600,12 @@ function empty(kind) {
 }
 async function resourcePage(kind) {
   const rows = await load(kind);
+  if (current !== kind) return;
+  if (kind === "apps") {
+    if (rows.length) allocations.applications(rows);
+    else $("#content").innerHTML = empty(kind);
+    return;
+  }
   if(kind==='domains') {const parent=r=>rows.filter(p=>p.owner===r.owner&&r.name.endsWith('.'+p.name)).sort((a,b)=>a.name.length-b.name.length)[0];rows.sort((a,b)=>(parent(a)?.name||a.name).localeCompare(parent(b)?.name||b.name)||a.name.length-b.name.length);for(const row of rows)row.parent=parent(row)?.name;}
   const notices = {
     domains:
@@ -603,7 +613,6 @@ async function resourcePage(kind) {
     databases:
       "Credentials are shown once at creation. External database connections require an exact IP allowlist and TLS. For local applications, use an approved reachable address or an SSH tunnel; container localhost is separate from host localhost.",
     dns: "Changes update the local authoritative DNS service. Delegate your domain at its registrar to use this server’s nameserver, including glue records when needed.",
-    apps: "Default allocation: 512 MiB RAM, 1 CPU and 128 processes. Use Resources to assign RAM, multiple CPU cores and disk within your account budget. Web applications can listen on your chosen container port, including 80/443; private services have no public listener. Workers run bots and background jobs.",
     backups:
       "Backups contain application files. Database dumps, off-server copies, and automatic retention are not included. Restoring stops and restarts the linked application.",
     schedules:
@@ -619,7 +628,6 @@ async function resourcePage(kind) {
     return;
   }
   const cols = {
-    apps: ["Application", "Runtime / mode", "Owner", "Actions"],
     domains: ["Domain", "Application", "Owner", "Actions"],
     databases: ["Database", "Engine / port", "Storage", "Allowed IPs", "Actions"],
     dns: ["Record", "Type / TTL", "Value", "Actions"],
@@ -632,23 +640,6 @@ async function resourcePage(kind) {
       let d = r.data;
       let cells = [];
       let actions = [];
-      if (kind === "apps") {
-        cells = [
-          `<b>${esc(r.name)}</b><small>${r.id.slice(0, 12)}</small>${d.mode==="private"?`<small>Private service · cgp_${r.id}:${d.container_port||8080}</small>`:""}`,
-          `<span class="pill inline-flex items-center rounded-md border border-emerald-100 bg-emerald-50/70 px-2 py-1 text-[10px] font-medium text-emerald-700 blue border-sky-100 bg-sky-50/70 text-sky-700">${esc(d.runtime)}</span> <span class="pill inline-flex items-center rounded-md border border-emerald-100 bg-emerald-50/70 px-2 py-1 text-[10px] font-medium text-emerald-700">${esc(d.mode)}</span>`,
-          esc(ownerName(r.owner)),
-        ];
-        actions = [
-          ["limits", "Resources"],
-          ["performance", "Performance"],
-          ["inspect", "Status"],
-          ["start", "Start"],
-          ["stop", "Stop"],
-          ["restart", "Restart"],
-          ["logs", "Logs"],
-          ["open-terminal", "Terminal"],
-        ];
-      }
       if (kind === "domains") {
         cells = [
           `<b>${r.parent?"↳ ":""}${esc(r.name)}</b><small>${r.parent?"Subdomain of "+esc(r.parent):"Assigned domain"}</small>`,
@@ -755,7 +746,8 @@ function modal(title, fields, submit, handler) {
       field.addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(async()=>{const value=field.value;try{const rows=await api('/v5/network-range','POST',{value});if(field.value===value)hint.textContent=rows.map(r=>r.error?r.input+': '+r.error:'From '+r.first+' till '+r.last).join(' · ')}catch(e){hint.textContent=e.message}},250)});
       hint.textContent='Enter individual IPs or CIDR prefixes.'+(current==='databases'?' MariaDB supports IPv4 prefixes and individual IPv6 addresses; PostgreSQL supports both.':'');
     });
-    if($('#create-budget')){const owner=$('#dialog-fields [name="owner"]');const update=async()=>{const id=owner?.value||me.id;try{const budget=await api('/v5/users/'+id+'/budget');if($('#create-budget'))$('#create-budget').innerHTML=budgetSummary(budget)}catch(e){if($('#create-budget'))$('#create-budget').textContent=e.message}};owner?.addEventListener('change',update);update();}
+    const budgetTarget = $("#create-budget");
+    if (budgetTarget) allocations.watchBudget(budgetTarget, $('#dialog-fields [name="owner"]'));
     $("#dialog").showModal();
 }
 $("#close-dialog").onclick = $("#cancel-dialog").onclick = () => {
@@ -820,7 +812,9 @@ async function create(kind = current) {
             'Example: {"BOT_TOKEN":"your-token"}. Values are sent to the container and omitted from panel resource responses.',
             "{}",
           );
-      if(kind==='apps') fields+=input('container_port','Application listening port','number','80, 443, 8080, or another port.','8080')+'<div id="create-budget" class="mt-4"></div>'+input('memory_mb','RAM (MiB)','number','','512')+input('cpu_millis','CPU (millicores)','number','1000 = one CPU core.','1000')+input('disk_mb','Workspace disk (MiB)','number','Kernel-enforced volume capacity; filesystem metadata uses some space.','1024');
+      if (kind === "apps") fields +=
+        input("container_port", "Application listening port", "number", "80, 443, 8080, or another port.", "8080") +
+        '<div id="create-budget" class="mt-4"></div>' + allocations.fields();
       if (kind === "domains")
         fields +=
           input(
@@ -912,7 +906,10 @@ async function create(kind = current) {
             .filter(Boolean);
         if (v.quota) v.quota = Number(v.quota);
         if (v.ttl) v.ttl = Number(v.ttl);
-        for(const key of ["memory_mb","cpu_millis","disk_mb","container_port"])if(v[key]!==undefined)v[key]=Number(v[key]);
+        if (kind === "apps") {
+          allocationValues(v);
+          v.container_port = Number(v.container_port);
+        }
         if (v.env) {
           try {
             v.env = JSON.parse(v.env);
@@ -969,8 +966,13 @@ document.addEventListener("click", async (e) => {
     const action = b.dataset.action,
       id = b.dataset.id;
     if(action==='performance'){const item=resources.apps.find(a=>a.id===id);const cores=(item.data.cpu_millis||1000)/1000;modal('Application performance · '+item.name,`<p class="mb-5 text-sm leading-6">Your CPU quota is ${cores} cores with ${item.data.memory_mb||512} MiB RAM. Multi-process servers can use all assigned cores. Start with ${Math.max(1,Math.floor(cores))} workers and measure memory per worker; increasing workers can exhaust RAM. Configure WEB_CONCURRENCY / framework workers in your application. CGPanel does not rewrite your code.</p><label class="flex gap-3 text-sm"><input name="cache" type="checkbox" ${item.data.performance?.cache?'checked':''}> Cache explicitly public web pages</label><p class="my-4 text-xs leading-6 text-slate-500">Only GET/HEAD without cookies or Authorization are eligible. The origin must send Cache-Control: public. Private/no-store/no-cache and Set-Cookie responses are excluded. Origin expiry controls freshness; publish hashed asset URLs when deploying. Cache uses up to 256 MiB server-wide.</p>`,'Save performance',async v=>{await api('/v5/apps/'+id+'/performance','POST',{cache:!!v.cache});$('#dialog').close();await render()});return;}
-    if(action==='limits'){const item=resources.apps.find(a=>a.id===id);const budget=await api('/v5/users/'+item.owner+'/budget');const entry=budget.applications.find(a=>a.id===id);modal('Application resources · '+item.name,
-      budgetSummary(budget)+input('memory_mb','RAM (MiB)','number','',entry.limits.memory_mb)+input('cpu_millis','CPU (millicores)','number','1000 = one CPU core.',entry.limits.cpu_millis)+input('disk_mb','Workspace disk (MiB)','number','Volumes can grow in place; shrinking requires migration to a new application.',entry.limits.disk_mb)+'<p class="text-xs leading-6 text-slate-500">CPU/RAM changes use a live update when disk enforcement is already active. Lowering RAM below current usage can cause an out-of-memory restart. Disk growth or first-time enforcement stops this application and its IDE briefly; migration retains a recovery copy. '+(entry.disk_enforced?'Disk enforcement is active.':'This existing workspace does not yet have an enforced disk limit.')+'</p>','Apply limits',async v=>{await api('/v5/apps/'+id+'/limits','POST',Object.fromEntries(Object.entries(v).map(([k,v])=>[k,Number(v)])));$('#dialog').close();await render();toast('Application limits applied.')});return;}
+    if (action === "limits") {
+      b.disabled = true;
+      try { await allocations.editApp(resources.apps.find(app => app.id === id)); }
+      catch (error) { toast(error.message); }
+      finally { b.disabled = false; }
+      return;
+    }
     if(action==='logs'){sessionStorage.setItem('cg-app',id);location.hash='program-logs';return;}
     if (action === "test-cron") {
       const task=resources.schedules.find(r=>r.id===id);
@@ -1166,7 +1168,7 @@ async function workspace(mode) {
 async function usersPage() {
   userList = await api("/users");
   $("#content").innerHTML =
-    `<div class="info-box mb-5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-5 py-4 text-xs leading-6 text-emerald-900/65">Tenants cannot become administrators, obtain host root, or access another tenant’s resources. Account suspension revokes panel sessions; running workloads remain online.</div><div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs table-wrap overflow-x-auto"><table class="data-table w-full border-collapse whitespace-nowrap text-left [&_th]:bg-slate-50/70 [&_th]:px-5 [&_th]:py-3.5 [&_th]:text-[9px] [&_th]:font-medium [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-slate-400 [&_td]:border-t [&_td]:border-slate-100 [&_td]:px-5 [&_td]:py-5 [&_td]:text-xs [&_td_small]:mt-1 [&_td_small]:block [&_td_small]:max-w-48 [&_td_small]:truncate [&_td_small]:text-[10px] [&_td_small]:text-slate-400 [&_tbody_tr]:transition [&_tbody_tr:hover]:bg-slate-50/50"><thead><tr><th>Account</th><th>Role</th><th>State</th><th>Quota / type</th><th>Panel access</th><th>Actions</th></tr></thead><tbody>${userList.map((u) => `<tr><td><b>${esc(u.username)}</b><small>${u.id.slice(0, 12)}</small></td><td>${esc(u.role)}</td><td><span class="pill inline-flex items-center rounded-md border border-emerald-100 bg-emerald-50/70 px-2 py-1 text-[10px] font-medium text-emerald-700">${u.deletion_state?"Deletion "+esc(u.deletion_state):u.enabled ? "Enabled" : "Suspended"}</span></td><td>${u.quota}</td><td>${esc(u.allowed_ips.join(", ") || "Any source IP")}</td><td>${u.role === "admin" ? "—" : `<button class="secondary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-600 transition motion-reduce:transition-none hover:border-emerald-200 hover:bg-emerald-50/50 disabled:opacity-50" data-user="${u.id}" ${u.deletion_state?"disabled":""}>Manage access</button> <button data-budget="${u.id}" ${u.deletion_state?"disabled":""} class="rounded-lg border border-slate-200 px-3 py-2.5 text-xs">Resource budget</button> <button data-user-delete="${u.id}" class="rounded-lg border border-red-200 px-3 py-2.5 text-xs text-red-700">Delete permanently</button>`}</td></tr>`).join("")}</tbody></table></div>`;
+    `<div class="info-box mb-5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-5 py-4 text-xs leading-6 text-emerald-900/65">Tenants cannot become administrators, obtain host root, or access another tenant’s resources. Account suspension revokes panel sessions; running workloads remain online.</div><div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs table-wrap overflow-x-auto"><table class="data-table w-full border-collapse whitespace-nowrap text-left [&_th]:bg-slate-50/70 [&_th]:px-5 [&_th]:py-3.5 [&_th]:text-[9px] [&_th]:font-medium [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-slate-400 [&_td]:border-t [&_td]:border-slate-100 [&_td]:px-5 [&_td]:py-5 [&_td]:text-xs [&_td_small]:mt-1 [&_td_small]:block [&_td_small]:max-w-48 [&_td_small]:truncate [&_td_small]:text-[10px] [&_td_small]:text-slate-400 [&_tbody_tr]:transition [&_tbody_tr:hover]:bg-slate-50/50"><thead><tr><th>Account</th><th>Role</th><th>State</th><th>Quota / type</th><th>Panel access</th><th>Actions</th></tr></thead><tbody>${userList.map((u) => `<tr><td><b>${esc(u.username)}</b><small>${u.id.slice(0, 12)}</small></td><td>${esc(u.role)}</td><td><span class="pill inline-flex items-center rounded-md border border-emerald-100 bg-emerald-50/70 px-2 py-1 text-[10px] font-medium text-emerald-700">${u.deletion_state?"Deletion "+esc(u.deletion_state):u.enabled ? "Enabled" : "Suspended"}</span></td><td>${u.quota}</td><td>${esc(u.allowed_ips.join(", ") || "Any source IP")}</td><td>${u.role === "admin" ? `<button data-budget="${esc(u.id)}" class="secondary rounded-lg border border-slate-200 px-3 py-2.5 text-xs">Resource budget</button>` : `<button class="secondary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-600 transition motion-reduce:transition-none hover:border-emerald-200 hover:bg-emerald-50/50 disabled:opacity-50" data-user="${u.id}" ${u.deletion_state?"disabled":""}>Manage access</button> <button data-budget="${u.id}" ${u.deletion_state?"disabled":""} class="rounded-lg border border-slate-200 px-3 py-2.5 text-xs">Resource budget</button> <button data-user-delete="${u.id}" class="rounded-lg border border-red-200 px-3 py-2.5 text-xs text-red-700">Delete permanently</button>`}</td></tr>`).join("")}</tbody></table></div>`;
 }
 async function deleteUser(id){
  const user=userList.find(u=>u.id===id),preview=await api('/users/'+id+'/deletion');
