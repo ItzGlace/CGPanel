@@ -7,6 +7,7 @@ mod database_agent;
 mod egress_agent;
 mod integrations_agent;
 mod mail_agent;
+mod metrics_agent;
 mod performance_agent;
 mod protection_agent;
 mod resources_agent;
@@ -169,8 +170,7 @@ async fn atomic(path: &str, content: &str, mode: u32) -> Result<()> {
 async fn uid(t: &str) -> Result<String> {
     Ok(run("id", &["-u", &user(t)]).await?.trim().into())
 }
-async fn pod(t: &str, a: Vec<String>, input: Option<String>, seconds: u64) -> Result<String> {
-    let uid = uid(t).await?;
+fn pod_command(t: &str, uid: &str, a: Vec<String>) -> Vec<String> {
     let mut cmd = args(&[
         "-u",
         &user(t),
@@ -182,7 +182,11 @@ async fn pod(t: &str, a: Vec<String>, input: Option<String>, seconds: u64) -> Re
         "podman",
     ]);
     cmd.extend(a);
-    exec("runuser", cmd, input, seconds).await
+    cmd
+}
+async fn pod(t: &str, a: Vec<String>, input: Option<String>, seconds: u64) -> Result<String> {
+    let uid = uid(t).await?;
+    exec("runuser", pod_command(t, &uid, a), input, seconds).await
 }
 async fn tenant(t: &str) -> Result<()> {
     if run("id", &["-u", &user(t)]).await.is_ok() {
@@ -1059,6 +1063,8 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
             };
             cgpanel::site::seo(&format!("{scheme}://{}/", s(&item.data, "name"))).await
         }
+        "host_metrics" => metrics_agent::host().await,
+        "app_metrics" => metrics_agent::applications(reg, &op).await,
         "health" => {
             let memory = tokio::fs::read_to_string("/proc/meminfo")
                 .await
@@ -1461,7 +1467,12 @@ async fn main() -> Result<()> {
     let registry: Registry = match tokio::fs::read_to_string(format!("{ROOT}/registry.json")).await
     {
         Ok(s) => serde_json::from_str(&s)?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Registry::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Read-only requests use a snapshot even before the first mutation.
+            let registry = Registry::default();
+            save(&registry).await?;
+            registry
+        }
         Err(e) => return Err(e.into()),
     };
     // Reapply persisted database filters and block lists after firewall/service restart.
@@ -1580,6 +1591,9 @@ async fn main() -> Result<()> {
                         "update_status",
                         "database_query",
                         "database_studio",
+                        "logs_app",
+                        "host_metrics",
+                        "app_metrics",
                         "health",
                         "tenant_delete_preview",
                     ]
