@@ -161,14 +161,18 @@ fn parse_container(line: &str) -> Option<(String, Container)> {
     ))
 }
 
-async fn inspect(owner: &str, apps: &[App]) -> Result<(u32, BTreeMap<String, Container>)> {
+async fn inspect(
+    owner: &str,
+    apps: &[App],
+    start_by: tokio::time::Instant,
+) -> Result<(u32, BTreeMap<String, Container>)> {
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let _permit = tokio::time::timeout(Duration::from_secs(1), SLOTS.acquire()).await??;
-    let uid = exec("id", args(&["-u", &user(owner)]), None, 1)
-        .await?
-        .trim()
-        .parse::<u32>()?;
-    ensure!(uid != 0, "Invalid application UID");
+    let _permit = tokio::time::timeout_at(start_by, SLOTS.acquire()).await??;
+    ensure!(
+        tokio::time::Instant::now() < start_by,
+        "Sampling deadline exceeded"
+    );
+    let uid = isolation_agent::local_uid(owner)?;
     // One invocation per owner. Request only safe state fields, never env or
     // command lines, and keep usable rows when one container was removed.
     let mut command = args(&[
@@ -236,7 +240,11 @@ impl Usage {
             && self.high == Some(app.high)
             && self.cpu_max == Some(app.cpu)
             && self.pids_max == Some(app.pids)
-            && (!self.swap_supported || self.swap_max == Some(app.swap))
+            && if self.swap_supported {
+                self.swap_max == Some(app.swap)
+            } else {
+                app.swap == 0
+            }
     }
 }
 
@@ -317,12 +325,18 @@ fn sample(
 
 // Sharded single-flight cache, bounded to 4096 entries. Concurrent viewers
 // reuse the same inspection; resource allocation changes invalidate it.
-async fn owner_samples(owner: String, apps: Vec<App>) -> Vec<Value> {
+async fn owner_samples(
+    owner: String,
+    apps: Vec<App>,
+    start_by: tokio::time::Instant,
+) -> Vec<Value> {
     static HASH: LazyLock<RandomState> = LazyLock::new(RandomState::new);
     static CACHE: [Mutex<BTreeMap<String, Sample>>; 64] =
         [const { Mutex::const_new(BTreeMap::new()) }; 64];
     let shard = &CACHE[HASH.hash_one(&owner) as usize % CACHE.len()];
-    let mut cache = shard.lock().await;
+    let Ok(mut cache) = tokio::time::timeout_at(start_by, shard.lock()).await else {
+        return Vec::new();
+    };
     cache.retain(|_, entry| entry.at.elapsed() <= MAX_INTERVAL);
     let mut values = Vec::new();
     let mut pending = Vec::new();
@@ -339,7 +353,11 @@ async fn owner_samples(owner: String, apps: Vec<App>) -> Vec<Value> {
     if pending.is_empty() {
         return values;
     }
-    let (uid, states) = inspect(&owner, &pending).await.unwrap_or_default();
+    let (uid, states) = match inspect(&owner, &pending, start_by).await {
+        Ok(result) => result,
+        Err(_) if tokio::time::Instant::now() >= start_by => return values,
+        Err(_) => Default::default(),
+    };
     for app in pending {
         let state = states.get(&app.id);
         let usage = state
@@ -358,9 +376,17 @@ async fn owner_samples(owner: String, apps: Vec<App>) -> Vec<Value> {
 }
 
 pub async fn applications(reg: &Registry, op: &Operation) -> Result<Value> {
+    // The panel has a five-second read timeout. Stop admitting new probes after
+    // two seconds so in-flight probes can finish within their own two-second
+    // deadline. Missing rows are flagged as partial by the session endpoint.
+    static BATCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(16);
+    let _batch = BATCHES
+        .try_acquire()
+        .context("Application telemetry is busy")?;
+    let start_by = tokio::time::Instant::now() + Duration::from_secs(2);
     let groups = groups(reg, op)?;
     let mut pending = stream::iter(groups)
-        .map(|(owner, apps)| owner_samples(owner, apps))
+        .map(|(owner, apps)| owner_samples(owner, apps, start_by))
         .buffer_unordered(4);
     let mut values = Vec::new();
     while let Some(group) = pending.next().await {
