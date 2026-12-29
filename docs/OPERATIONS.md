@@ -2,33 +2,34 @@
 
 ## Install and upgrade
 
-Use a dedicated Ubuntu 24.04 host and follow the [repository installation instructions](https://github.com/ItzGlace/CGPanel#install-on-a-fresh-ubuntu-2404-server). Build CSS before Rust so the embedded interface matches the source. For an existing v0.2 installation, pull the release, rebuild the frontend and Rust binaries, and restart the panel services after taking a recovery snapshot. `deploy/upgrade-v0.2.sh` also works for the additive v0.3 schema; its filename reflects when the upgrade path was introduced.
+Use a dedicated Ubuntu 24.04 amd64 server with systemd and unified cgroups v2. Follow the [installation guide](https://github.com/ItzGlace/CGPanel/blob/main/docs/INSTALLATION.md) for a fresh host. For existing installations, review the [0.8.0 upgrade checks](https://github.com/ItzGlace/CGPanel/blob/main/docs/RELEASE-v0.8.0.md). For legacy v0.2 source installations, review the [original source upgrade procedure](https://github.com/ItzGlace/CGPanel/blob/main/docs/V0.2-GUIDE.md) separately. Arrange a maintenance window and verify off-server backups, available space, a separate SSH session and host console access before any upgrade.
 
-```bash
-npm ci --ignore-scripts
-npm run build:css
-cargo build --release --locked
-sudo bash deploy/upgrade-v0.2.sh
-```
-
-Ensure Cargo and the chosen Node.js runtime are available on the PATH used by the upgrade command. The script snapshots the SQLite database, broker registry, configuration and previous binaries under `/var/backups/cgpanel-upgrade-*`. It installs required feature tools and adds schema tables without replacing existing database grants or the host firewall.
+In **Panel updates**, verify the installed version, channel and last successful check. Package installations use signed APT. Source and bundle installations follow stable GitHub releases. A manual check leaves the automatic installation preference unchanged. Review queued and running jobs before installing. Panel access pauses while the installer snapshots state, activates the update and checks the panel and broker.
 
 ## Accounts and domains
 
-Create tenants in **User manager**. The resource quota is a count per resource type, not disk/inode storage enforcement. Assign domains explicitly to their owners, then attach only applications belonging to the same owner. Tenants may create subdomains under their assignments. Suspending an account revokes panel sessions; it does not stop running applications. Stop those separately when required.
+Create tenants in **User manager**. The quota counts resources of each type. Use **Resource budget** to configure aggregate CPU, memory, pressure threshold, swap, task and workspace limits. Assign domains explicitly to their owners, then attach only applications belonging to the same owner. Tenants may create subdomains under their assignments. Suspending an account revokes panel sessions. Stop its applications separately when required.
 
-Panel login rules accept CIDRs. Database remote access accepts exact IP addresses. Keep host SSH access limited to server administrators; panel terminals cannot grant tenant root access.
+Panel login rules and remote database access support IP addresses and CIDRs. Keep host SSH access limited to server administrators. Panel terminals run inside application containers.
+
+## Protect host capacity
+
+Set aside RAM for the OS, panel, SSH, databases and other shared services. The default reserve is 1,024 MiB or 25% of RAM, whichever is larger. Review **User manager → Resource budget** for every account, including the administrator, and verify individual limits in **Applications**. A saved budget alone cannot prove kernel enforcement.
+
+For an unenforced limit or an overcommitted host, check the broker journal, active usage, cgroup controllers and systemd overrides. Reduce demand before lowering a memory ceiling. Review the [isolation guide](https://github.com/ItzGlace/CGPanel/blob/main/docs/ISOLATION.md) before changing `CGPANEL_RESERVE_MB` or restarting services. After a memory-related exit, inspect the application logs and usage before increasing a budget or resuming a paused application.
 
 ## Service checks
 
 ```bash
 systemctl status cgpanel cgpanel-agent nginx bind9
-systemctl status cgpanel-certbot.timer
+systemctl status cgpanel-certbot.timer cgpanel-auto-update.timer
 journalctl -u cgpanel -u cgpanel-agent --since '1 hour ago'
-systemctl list-timers cgpanel-certbot.timer
+systemctl list-timers cgpanel-certbot.timer cgpanel-auto-update.timer
 ```
 
 `GET /healthz` reports the HTTP process is serving; it is not a complete dependency check. **Overview** and `GET /api/admin/system` report resource counts and broker host health. An `agent: unavailable` result means the broker check failed even if HTTP health is OK.
+
+On **Overview**, **Periodic** means the browser is using HTTP fallback. **Offline** warns that displayed samples may be stale. Check the public origin, port, TLS and WebSocket forwarding for `/api/live` using the [live data guide](https://github.com/ItzGlace/CGPanel/blob/main/docs/LIVE.md). Check website and database availability separately.
 
 The unprivileged HTTP service and privileged Rust broker communicate through `/run/cgpanel/agent.sock`. Application commands run in rootless Podman containers. Host operations are fixed broker operations; there is no general root shell API.
 
@@ -44,7 +45,9 @@ The [API guide](https://github.com/ItzGlace/CGPanel/blob/main/docs/API.md) inclu
 
 Keep off-server backups of both `/var/lib/cgpanel/panel.db` and `/var/lib/cgpanel-agent/registry.json`, plus `/etc/cgpanel`, tenant workspaces, database data/dumps and required service configuration. Use SQLite's backup API instead of copying a live WAL database file alone. A per-website `.cgp` does not capture the complete host, panel accounts or certificate private keys.
 
-Before rollback, stop both panel services and preserve post-upgrade tenant changes. Restore matching SQLite, registry and binaries from one recovery snapshot. Restoring only a binary does not undo later provisioning changes. Validate database and domain ownership before any manual recovery.
+After an update failure, check the rollback outcome in **Panel updates** and the root-only logs in `/var/lib/cgpanel-updates/`. Inspect `sudo dpkg --audit` on package hosts. A restored running panel can still have a pending package configuration. Preserve the matching `/var/backups/cgpanel-*` snapshot and diagnose the original error before retrying.
+
+Before manual rollback, stop both panel services and preserve post-upgrade tenant changes. Restore matching SQLite, registry and binaries from one recovery snapshot. Restoring only a binary does not undo later provisioning changes. Validate database and domain ownership before any manual recovery.
 
 ## TLS, DNS and CDN
 
@@ -65,4 +68,4 @@ A zone export is a point-in-time BIND file for provider import. Registrar change
 | SOCKS app cannot resolve DNS | Proxy availability and permission for TCP to `1.1.1.1:53`. Other UDP and IPv6 are intentionally blocked. |
 | Backup delivery fails | Destination credentials, SSH host key, remote permissions, proxy connectivity and local disk space. The local archive remains available. |
 
-Monitor disk capacity: disk quotas are not implemented. Nginx/firewall controls cannot absorb upstream bandwidth saturation. Review [security boundaries](https://github.com/ItzGlace/CGPanel/blob/main/SECURITY.md) before production use.
+Monitor free disk space and inodes. Bounded workspace volumes include retained workspaces. Check disk enforcement on older applications, and budget separately for databases, images, mail, logs and backups. Nginx/firewall controls cannot absorb upstream bandwidth saturation. Review [security boundaries](https://github.com/ItzGlace/CGPanel/blob/main/SECURITY.md) before production use.

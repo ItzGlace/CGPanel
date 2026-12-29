@@ -1,10 +1,15 @@
 # CGPanel documentation
 
-CGPanel is a Rust hosting panel for a dedicated development server. Start with the guide matching your role. Bundled copies are also available in the panel's **Documentation** page; administrators additionally have **Admin API**.
+CGPanel is a Rust hosting panel for a dedicated development server. Start with the guide matching your role. The panel includes selected guides under **Documentation**. Administrators also have **Admin API**.
 
 | Guide | Contents |
 | --- | --- |
 | [Getting started](GETTING-STARTED.md) | Applications, domains, databases, bots and routine tenant tasks |
+| [Version 0.8.0](RELEASE-v0.8.0.md) | Release notes and existing-server upgrade checks |
+| [Installation and updates](INSTALLATION.md) | Fresh setup, signed APT and channel selection |
+| [Live data and console sessions](LIVE.md) | WebSocket authentication, metrics, fallback and Nginx configuration |
+| [Workload isolation and recovery](ISOLATION.md) | Account budgets, application limits, host reserve, enforcement checks and recovery |
+| [APT publication and recovery](APT-PUBLICATION.md) | Maintainer signing and verification procedure |
 | [Administrator operations](OPERATIONS.md) | Installation/upgrades, accounts, service checks, recovery and troubleshooting |
 | [Monitoring, backups, HTTPS and proxies](V0.2-GUIDE.md) | Detailed setup and feature limits |
 | [Administrator API guide](API.md) | Tokens, session/CSRF authentication, curl/Python examples and common workflows |
@@ -24,4 +29,3 @@ The OpenAPI document and endpoint reference are generated together by `python3 s
 - [AI clients, Database Studio, monitoring and performance](V0.6-GUIDE.md)
 
 - [Database Studio, storage sizes and permanent account deletion](DATABASE-WORKSPACE.md)
-- [One-line installation and signed APT updates](INSTALLATION.md)

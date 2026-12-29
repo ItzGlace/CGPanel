@@ -4,7 +4,7 @@
 
 CGPanel brings websites, APIs, Telegram bots, databases, and hosting tools into a familiar category-based dashboard. It is an independent project, with an original interface inspired by traditional hosting panels. It is not affiliated with cPanel.
 
-> **Version 0.7 is a development alpha, not a complete cPanel replacement.** Use a dedicated development server. Do not entrust production tenants or irreplaceable data to this release without further security review, operational testing, and off-server backups.
+> **Version 0.8.0 is a development alpha.** Use a dedicated development server. Do not entrust production tenants or irreplaceable data to this release without further security review, operational testing, and off-server backups.
 
 ## Documentation and administrator API
 
@@ -12,6 +12,10 @@ Start with the **[documentation index](docs/README.md)**, [getting started guide
 
 Administrators can use **Admin API** to search endpoints, copy curl examples, download the OpenAPI contract and create/revoke automation tokens. Tokens have read-only or full-admin scope, 1–90 day expiry and optional source CIDRs. The secret is returned once and stored only as a hash. Token management requires an administrator session with CSRF; bearer tokens cannot create more credentials.
 
+- [0.8.0 release notes and upgrade checks](docs/RELEASE-v0.8.0.md)
+- [Live data, WebSocket proxy setup and console sessions](docs/LIVE.md)
+- [Resource limits, host reserve and recovery](docs/ISOLATION.md)
+- [Signed APT publication and recovery for maintainers](docs/APT-PUBLICATION.md)
 - [Mail hosting and public DNS setup](docs/MAIL.md)
 - [API authentication and curl/Python examples](docs/API.md)
 - [Complete endpoint reference](docs/API-REFERENCE.md)
@@ -23,6 +27,7 @@ Core administrator endpoints include `GET /api/admin/system`, `GET /api/admin/au
 
 | Area | Included |
 | --- | --- |
+| Overview | Live CPU, RAM, root disk, network, uptime and service health for administrators, application measurements scoped to each account, job progress and alerts |
 | Accounts | Administrator-created tenants, resource counts, account suspension, reviewed permanent deletion, password changes, CIDR-based panel login rules |
 | Applications | Rootless Podman workloads for Python, PHP, Node.js, Java, Rust, and static sites; web/API and background-worker modes |
 | Telegram bots | Run polling bots as workers, or attach a domain and TLS to webhook applications; provide tokens through container environment variables |
@@ -39,13 +44,13 @@ Core administrator endpoints include `GET /api/admin/system`, `GET /api/admin/au
 | SOCKS5 | Per-integration proxy routing and enforced application TCP/DNS gateways, with administrator locks |
 | Mail | TLS SMTP/IMAP mailboxes, quotas, authenticated submission, Rspamd, DKIM and DNS guidance |
 | Services | Per-application SFTP and explicit FTPS, password rotation, IP/CIDR access rules |
-| Resource budgets | Admin tenant budgets, application CPU/RAM allocations and bounded workspace volumes |
+| Resource budgets | Per-account and per-application CPU, memory, swap and task limits, host RAM reserve, bounded workspace volumes and enforcement checks |
 | Security | Optional authenticator MFA, local/provider CAPTCHA, OWASP CRS WAF, crawler policies, Argon2id, HttpOnly/SameSite sessions, CSRF checks, login throttling, ownership checks, audit records, Nginx rate/connection limits, nftables IP blocking, Fail2ban for SSH |
 
 ## Architecture
 
 ```text
-Browser ── HTTPS :2083 ── Nginx ── loopback :2082 ── cgpanel (unprivileged Rust)
+Browser ── HTTPS/WSS :2083 ── Nginx ── loopback :2082 ── cgpanel (unprivileged Rust)
                                                       │
                                               permissioned Unix socket
                                                       │
@@ -57,9 +62,11 @@ Browser ── HTTPS :2083 ── Nginx ── loopback :2082 ── cgpanel (un
 
 The HTTP service stores account, session, resource, and audit data in SQLite. A separate root-owned registry records the broker's resources. The broker accepts a fixed set of operations from the panel service account, validates identifiers, and checks resource ownership again. It never exposes a general host shell endpoint.
 
-Application shells run as UID 1000 inside rootless containers. Capabilities are dropped, privilege escalation is disabled, the root filesystem is read-only, and the workspace is writable. Application RAM and CPU are configurable within account budgets; defaults are 512 MiB and one CPU, with a 128-process limit. New application workspaces use bounded disk volumes; existing workspaces require migration to activate disk enforcement. Linux tenant accounts have no login shell and no sudo permission. The panel and agent are trusted infrastructure; container isolation is not a substitute for kernel patching or an independent security audit.
+Application shells run as UID 1000 inside rootless containers. Capabilities are dropped, privilege escalation is disabled, the root filesystem is read-only, and the workspace is writable. Each application defaults to 512 MiB RAM, one CPU, 128 tasks including threads, no additional swap and a memory pressure threshold of 85%. A systemd user slice limits aggregate tenant workloads on cgroups v2. By default the broker reserves the larger of 1,024 MiB or 25% of host RAM when admitting tenant budgets. Review [isolation checks](docs/ISOLATION.md) on upgraded hosts. Linux tenant accounts have no login shell and no sudo permission. The panel and agent are trusted infrastructure. Keep the host kernel patched and arrange an independent security audit.
 
 ## Install on a fresh Ubuntu 24.04 server
+
+For a package-managed installation, follow the [signed APT installation guide](docs/INSTALLATION.md). The source installation below uses the GitHub release channel.
 
 The installer configures host services and firewall rules. **Use a dedicated host.** It is not designed to coexist with another hosting panel. It stores copies of several original configuration files with a `.pre-cgpanel` suffix, but it is not a transactional installer or an automatic uninstaller.
 
@@ -84,9 +91,11 @@ systemctl status cgpanel cgpanel-agent
 journalctl -u cgpanel -u cgpanel-agent -f
 ```
 
-## Upgrade and v0.2 features
+## Upgrading an existing installation
 
-See [the v0.2 guide](docs/V0.2-GUIDE.md) for upgrade instructions, setup, archive format, privacy behavior, certificate renewal, and proxy protocol limits. The [release jobs and charts](docs/RELEASE-0.2.md) record the implementation and verification scope.
+Read the [0.8.0 upgrade instructions](docs/RELEASE-v0.8.0.md) before your maintenance window. Back up the host and verify recovery first. **Panel updates** checks signed APT on package-managed hosts and published stable GitHub releases on source or bundle installations. Keep the configured channel. If APT lags behind GitHub, review the [publication guide](docs/APT-PUBLICATION.md) before proceeding.
+
+See the [v0.2 guide](docs/V0.2-GUIDE.md) for the archive format, privacy behavior, certificate renewal and proxy protocol limits.
 
 ## First application
 
@@ -104,7 +113,7 @@ Each database has a generated name, a matching isolated username, and a random p
 
 Local host applications can use the MariaDB Unix socket or PostgreSQL with TLS on loopback. A container's `127.0.0.1` is its own namespace. To connect from a container, use the host's reachable address and explicitly allow the source IP seen by the database, or arrange a trusted database connection proxy. Do not expose an unrestricted database listener to work around networking.
 
-Remote clients require an exact source-IP allowlist. MySQL-compatible remote accounts require SSL; PostgreSQL remote grants use `hostssl`, SCRAM, and database-specific rules. Use certificate verification in production. Initial development certificates are self-signed. SSH tunneling remains useful when public database access is unnecessary.
+Restrict remote clients to the smallest practical source IP or CIDR allowlist. MySQL-compatible remote accounts require SSL; PostgreSQL remote grants use `hostssl`, SCRAM, and database-specific rules. Use certificate verification in production. Initial development certificates are self-signed. SSH tunneling remains useful when public database access is unnecessary.
 
 ## DNS
 
@@ -114,10 +123,10 @@ The zone editor updates this server's authoritative BIND service. Registrar dele
 
 See [SECURITY.md](SECURITY.md) and [docs/ROADMAP.md](docs/ROADMAP.md). Specific limits:
 
-- This is not complete cPanel/WHM feature parity. Mail hosting, FTP/SFTP account management, resellers, migration, WordPress tooling, database GUI/query tools, MFA, tenant API tokens, fine-grained delegated roles, and ModSecurity/Coraza WAF integration are future work.
+- Administrator API tokens grant broad access. Tenants use browser sessions, with ownership checks on resources.
 - Nginx and firewall controls reduce some abusive traffic; they cannot prevent upstream bandwidth saturation. Arrange provider/CDN DDoS protection separately.
-- Workspaces have resource-count quotas but **no disk or inode quotas**. Container images and backup archives also consume shared disk. Trusted development tenants only.
-- The terminal is a bounded command console, not an interactive PTY. Commands have a 25-second limit and captured output is bounded.
+- New workspaces use bounded disk volumes. Check enforcement on legacy workspaces before relying on the limit. Database storage, container images and backups consume shared disk outside that budget.
+- The terminal runs commands for up to 25 seconds with a 2 MiB output limit. Use the workspace IDE for interactive programs.
 - Full backups contain secrets and are not encrypted at rest. Each database dump has its own consistency boundary. Restore overlays files and SQL into existing owned resources; domain reassignment, portable archive import and automatic application configuration restoration require administrator recovery. See the v0.2 guide for exact scope.
 - Suspending a tenant disables panel login and revokes sessions; it does not stop running workloads. Application deletion retains workspace files for administrator recovery.
 - Audit presentation shows the latest 20 events. Audit records are stored locally and are not tamper-proof against a host administrator.

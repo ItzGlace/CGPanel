@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0
+
+- Gate GitHub Latest on successful signed APT publication and verification of the downloaded package. Make a missing signing key an explicit failure.
+- Preserve update channels, report activation and rollback progress, handle interrupted downloads, lock contention, disk pressure, holds and automatic update preferences.
+- Redesign navigation, hosting tools and administration screens for light and dark themes, desktop, tablet and mobile.
+- Share live host and tenant metrics, jobs, deployment stages, log tails, alerts, console output and installer status through an authenticated WebSocket with HTTP fallback.
+- Enforce account and application cgroups, reserve host RAM, verify effective limits, repair restart drift and pause restart loops.
+- Keep Database Studio responses scoped to the current database, handle literal percent signs in identifiers and recognize PostgreSQL keys and read-only views.
+- Add signed 0.7.2 upgrade coverage, an isolated OOM and recovery exercise, browser and database regressions, and package content checks.
+
+See the [0.8.0 release notes](docs/RELEASE-v0.8.0.md) for compatibility and upgrade steps. Earlier 0.7 releases have individual [release notes](https://github.com/ItzGlace/CGPanel/releases).
+
 ## 0.6.3
 
 - Roll back when an installer receives SIGINT, SIGTERM or SIGHUP after stopping services. Finish dependency preparation before honoring an earlier cancellation.
