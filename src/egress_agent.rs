@@ -172,6 +172,15 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     if admin {
         data["egress_locked"] = json!(op.data["locked"] == true);
     }
+    // Account for the new gateway before removing a working application.
+    // create_app repeats the check when committing the replacement.
+    let replacement = Operation {
+        action: "egress_configure".into(),
+        tenant: op.tenant.clone(),
+        id: op.id.clone(),
+        data,
+    };
+    resources_agent::check(reg, &replacement, false)?;
     // Recreate only the container. The workspace, application port, and environment are retained.
     pod(
         &op.tenant,
@@ -181,16 +190,7 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     )
     .await?;
     cleanup(&op.tenant, &op.id).await;
-    let result = create_app(
-        reg,
-        &Operation {
-            action: "egress_configure".into(),
-            tenant: op.tenant.clone(),
-            id: op.id.clone(),
-            data,
-        },
-    )
-    .await?;
+    let result = create_app(reg, &replacement).await?;
     if !was_running {
         pod(
             &op.tenant,

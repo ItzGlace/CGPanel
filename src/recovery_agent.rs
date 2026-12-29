@@ -221,30 +221,19 @@ async fn reconcile(
 }
 
 async fn inspect(tenant: &str, batch: &[(String, Value)]) -> Result<String> {
+    let verified = isolation_agent::local_uid(tenant)?;
+    let uid = uid(tenant).await?;
+    ensure!(uid.parse::<u32>()? == verified, "Tenant identity mismatch");
     let mut cmd = args(&["container", "inspect", "--format", FIELDS]);
     cmd.extend(batch.iter().map(|(id, _)| container(id)));
-    if let Ok(output) = pod(tenant, cmd.clone(), None, 15).await {
-        return Ok(output);
-    }
-    // A missing or concurrently removed container shouldn't mask its siblings.
-    let names = pod(
-        tenant,
-        args(&["ps", "-a", "--format", "{{.Names}}"]),
-        None,
-        15,
-    )
-    .await?;
-    cmd.truncate(4);
-    cmd.extend(
-        batch
-            .iter()
-            .map(|(id, _)| container(id))
-            .filter(|name| names.lines().any(|n| n == name)),
+    // Podman produces usable rows even if one container was concurrently
+    // removed. Only parse stdout; diagnostics are never container identities.
+    let output = exec_output("runuser", pod_command(tenant, &uid, cmd), None, 15).await?;
+    ensure!(
+        output.stdout.lines().any(|row| parse(row).is_some()),
+        "Missing Podman recovery status"
     );
-    if cmd.len() == 4 {
-        return Ok(String::new());
-    }
-    pod(tenant, cmd, None, 15).await
+    Ok(output.stdout)
 }
 
 pub fn start(registry: Arc<Mutex<Registry>>) {
