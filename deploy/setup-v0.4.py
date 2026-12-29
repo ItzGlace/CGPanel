@@ -4,6 +4,12 @@ root=pathlib.Path(sys.argv[1]).resolve()
 subprocess.run(['python3',str(root/'deploy/harden-sftp.py')],check=True)
 lib=pathlib.Path('/usr/local/lib/cgpanel');lib.mkdir(parents=True,exist_ok=True)
 shutil.copytree(root/'deploy/php-runtime',lib/'php-runtime',dirs_exist_ok=True)
+# The archive updater runs with umask 077. Permit rootless Podman to traverse
+# the tools directory and read only these public, packaged PHP build inputs.
+lib.chmod((lib.stat().st_mode & 0o7777) | 0o011)
+(lib/'php-runtime').chmod(0o755)
+for public_input in ('Containerfile','nginx.conf','php-fpm.conf','php.ini','headers.conf','start.sh'):
+    (lib/'php-runtime'/public_input).chmod(0o644)
 shutil.copy2(root/'deploy/updater.py',lib/'updater.py')
 for tool in ['apt-updater.py','package_manager.py']:
     shutil.copy2(root/'deploy'/tool,lib/tool);(lib/tool).chmod(0o700)

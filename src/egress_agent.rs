@@ -18,6 +18,7 @@ pub async fn prepare(reg: &Registry, op: &Operation, port: u16) -> Result<String
     if proxy_id.is_empty() {
         return Ok(String::new());
     }
+    isolation_agent::require_account(reg, &op.tenant)?;
     let item = super::integrations_agent::connection(reg, &op.tenant, proxy_id, "proxy")?;
     let proxy = cgpanel::outbound::proxy_url(s(&item.data, "url")).await?;
     ensure!(
@@ -68,12 +69,6 @@ pub async fn prepare(reg: &Registry, op: &Operation, port: u16) -> Result<String
         "--read-only",
         "--tmpfs",
         "/tmp:rw,nosuid,noexec,size=4m",
-        "--memory",
-        "192m",
-        "--cpus",
-        "0.5",
-        "--pids-limit",
-        "64",
         "--network",
         "slirp4netns:allow_host_loopback=false",
         "--dns",
@@ -83,6 +78,11 @@ pub async fn prepare(reg: &Registry, op: &Operation, port: u16) -> Result<String
         "--log-opt",
         "max-size=1mb",
     ]);
+    options.extend(isolation_agent::app_args(
+        &op.tenant,
+        &json!({"memory_mb":192,"cpu_millis":500,"pids_max":64}),
+        true,
+    )?);
     if s(&op.data, "mode") == "web" {
         options.extend(args(&[
             "-p",
@@ -112,6 +112,7 @@ pub async fn prepare(reg: &Registry, op: &Operation, port: u16) -> Result<String
 }
 pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let app = owned(reg, op, "apps")?.clone();
+    isolation_agent::require_account(reg, &op.tenant)?;
     let admin = op.data["administrator"] == true;
     ensure!(
         app.data["egress_locked"] != true || admin,
@@ -121,6 +122,20 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     if !proxy_id.is_empty() {
         super::integrations_agent::connection(reg, &op.tenant, proxy_id, "proxy")?;
     }
+    let was_running = pod(
+        &op.tenant,
+        args(&[
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            &container(&op.id),
+        ]),
+        None,
+        20,
+    )
+    .await?
+    .trim()
+        == "true";
     let environment = pod(
         &op.tenant,
         args(&[
@@ -176,7 +191,17 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
         },
     )
     .await?;
+    if !was_running {
+        pod(
+            &op.tenant,
+            args(&["stop", "--time", "15", &container(&op.id)]),
+            None,
+            30,
+        )
+        .await?;
+        recovery_agent::intent(&mut reg.items.get_mut(&op.id).unwrap().data, false);
+    }
     Ok(
-        json!({"configured":true,"proxy_enabled":!proxy_id.is_empty(),"locked":reg.items[&op.id].data["egress_locked"],"state":result["state"],"protocols":"TCP and DNS through SOCKS5; other UDP and IPv6 blocked"}),
+        json!({"configured":true,"proxy_enabled":!proxy_id.is_empty(),"locked":reg.items[&op.id].data["egress_locked"],"state":if was_running { result["state"].clone() } else { json!("stopped") },"protocols":"TCP and DNS through SOCKS5; other UDP and IPv6 blocked"}),
     )
 }

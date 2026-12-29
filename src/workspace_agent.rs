@@ -62,10 +62,17 @@ pub fn image(runtime: &str, version: &str) -> Result<String> {
 pub async fn prepare(t: &str, runtime: &str, version: &str) -> Result<String> {
     let image = image(runtime, version)?;
     if runtime == "php" {
-        exec(
-            "podman",
+        // Keep the build and its image store inside the requesting user's
+        // delegation. Buildah's RUN containers need their own limits as well.
+        pod(
+            t,
             args(&[
                 "build",
+                "--memory=768m",
+                "--memory-swap=768m",
+                "--cpu-period=100000",
+                "--cpu-quota=100000",
+                "--ulimit=nproc=256:256",
                 "--build-arg",
                 &format!("PHP_VERSION={version}"),
                 "--build-arg",
@@ -89,19 +96,6 @@ pub async fn prepare(t: &str, runtime: &str, version: &str) -> Result<String> {
             1800,
         )
         .await?;
-        let archive = format!(
-            "/usr/local/lib/cgpanel/php-{}.tar",
-            version.replace(':', "-")
-        );
-        exec(
-            "podman",
-            args(&["save", "--format", "oci-archive", "-o", &archive, &image]),
-            None,
-            180,
-        )
-        .await?;
-        run("chmod", &["0644", &archive]).await?;
-        pod(t, args(&["load", "-i", &archive]), None, 300).await?;
     } else {
         pod(t, args(&["pull", &image]), None, 600).await?;
     }
@@ -111,7 +105,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let old = owned(reg, op, "apps")?.clone();
     let version = s(&op.data, "version");
     let runtime = s(&old.data, "runtime");
-    let image = prepare(&op.tenant, runtime, version).await?;
+    isolation_agent::require_account(reg, &op.tenant)?;
     ensure!(
         old.data["egress_proxy_id"]
             .as_str()
@@ -119,6 +113,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
             .is_empty(),
         "Disable outgoing proxy before changing runtime; re-enable it afterwards"
     );
+    let image = prepare(&op.tenant, runtime, version).await?;
     let previous = format!("{}_previous", container(&op.id));
     ensure!(
         pod(
@@ -248,6 +243,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
     }
     if !was_running {
         pod(&op.tenant, args(&["stop", &container(&op.id)]), None, 35).await?;
+        recovery_agent::intent(&mut reg.items.get_mut(&op.id).unwrap().data, false);
     }
     pod(&op.tenant, args(&["rm", &previous]), None, 20).await?;
     Ok(
@@ -431,6 +427,7 @@ pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
         return Ok(json!({"enabled":false}));
     }
     let image = "docker.io/codercom/code-server:4.138.0";
+    isolation_agent::require_account(reg, &op.tenant)?;
     resources_agent::check(
         reg,
         &Operation {
@@ -464,57 +461,51 @@ pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
     )
     .await?;
     let _ = pod(&op.tenant, args(&["rm", "-f", "--ignore", &name]), None, 30).await;
-    pod(
+    let mut options = isolation_agent::app_args(
         &op.tenant,
-        args(&[
-            "run",
-            "-d",
-            "--name",
-            &name,
-            "--restart",
-            "on-failure:3",
-            "--userns",
-            "keep-id:uid=1000,gid=1000",
-            "--user",
-            "1000:1000",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            "--read-only",
-            "--tmpfs",
-            "/tmp:rw,nosuid,size=128m",
-            "--memory",
-            "384m",
-            "--cpus",
-            "0.75",
-            "--pids-limit",
-            "192",
-            "--network",
-            "slirp4netns:allow_host_loopback=false",
-            "-p",
-            &format!("127.0.0.1:{port}:8080"),
-            "-v",
-            &format!("{}:/workspace:rw", appdir(&op.tenant, &op.id)),
-            "-v",
-            &format!("{private}:/home/coder:rw"),
-            "-e",
-            &format!("PASSWORD={password}"),
-            "-e",
-            "HOME=/home/coder",
-            "--log-opt",
-            "max-size=10mb",
-            image,
-            "--bind-addr",
-            "0.0.0.0:8080",
-            "--auth",
-            "password",
-            "--disable-telemetry",
-            "--disable-update-check",
-            "/workspace",
-        ]),
-        None,
-        90,
-    )
-    .await?;
+        &json!({"memory_mb":384,"cpu_millis":750,"pids_max":192}),
+        true,
+    )?;
+    options.insert(0, "run".into());
+    options.extend(args(&[
+        "-d",
+        "--name",
+        &name,
+        "--restart",
+        "on-failure:3",
+        "--userns",
+        "keep-id:uid=1000,gid=1000",
+        "--user",
+        "1000:1000",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,size=128m",
+        "--network",
+        "slirp4netns:allow_host_loopback=false",
+        "-p",
+        &format!("127.0.0.1:{port}:8080"),
+        "-v",
+        &format!("{}:/workspace:rw", appdir(&op.tenant, &op.id)),
+        "-v",
+        &format!("{private}:/home/coder:rw"),
+        "-e",
+        &format!("PASSWORD={password}"),
+        "-e",
+        "HOME=/home/coder",
+        "--log-opt",
+        "max-size=10mb",
+        image,
+        "--bind-addr",
+        "0.0.0.0:8080",
+        "--auth",
+        "password",
+        "--disable-telemetry",
+        "--disable-update-check",
+        "/workspace",
+    ]));
+    pod(&op.tenant, options, None, 90).await?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
@@ -540,6 +531,7 @@ pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
     item.data["ide_port"] = json!(port);
     item.data["ide_installed"] = json!(true);
     item.data["ide_enabled"] = json!(true);
+    item.data["ide_boot_id"] = json!(recovery_agent::boot_id());
     reg.items.insert(op.id.clone(), item);
     render_ide(reg, op).await?;
     firewall(reg).await?;
