@@ -20,6 +20,8 @@ done
 gpgv --keyring "$PWD/deploy/cgpanel-archive-keyring.gpg" --status-fd=1 "$archive/InRelease" \
   | grep '^\[GNUPG:\] VALIDSIG A1CFE2796A8924B3D02562BA81BA83CC10B12E2F '
 echo "8fb1bd3ba4ee239055c1b35de0de28139726407f37a9ff726d7e29d5466e8a55  $archive/$deb" | sha256sum --check -
-docker run --rm --network none -v "$PWD:/project:ro" -v "$archive:/baseline:ro" \
+for mode in packaged candidate; do
+  docker run --rm --network none -e "CGPANEL_UPDATER_MODE=$mode" -v "$PWD:/project:ro" -v "$archive:/baseline:ro" \
   -e CGPANEL_DISPOSABLE_TEST=1 -e "CGPANEL_UPGRADE_NEW_VERSION=$version" \
   cgpanel-package-test python3 tests/upgrade_from_072.py
+done

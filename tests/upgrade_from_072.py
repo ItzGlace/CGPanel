@@ -111,7 +111,19 @@ def exercise(repository):
     assert discovered["installed"] == "0.7.2" and discovered["available"] == "v" + version
     run("python3", updater, "--auto")
     verify_version("0.7.2")  # The old automatic updater must respect opt-out.
-    run("python3", updater, "--apply")
+    if os.environ["CGPANEL_UPDATER_MODE"] == "candidate":
+        # Independently exercise the new updater against the installed 0.7.2
+        # host. The original run above always uses the unmodified old updater.
+        check = Path("/project/deploy/updater.py")
+        run("python3", check, "--check")
+        assert json.loads(status.read_text())["state"] == "available"
+        agent("update_configure", admin, action="settings", enabled=True)
+        try:
+            run("python3", check, "--auto")
+        finally:
+            agent("update_configure", admin, action="settings", enabled=False)
+    else:
+        run("python3", updater, "--apply")
     verify_version(version)
     assert digest(panel) == digest(Path("/usr/share/cgpanel/payload/bin/cgpanel"))
     snapshot, = Path("/var/backups").glob("cgpanel-*/outcome.json")
@@ -130,7 +142,7 @@ def exercise(repository):
     assert current["installed"] == version and current["status"]["channel"] == "apt", current
     assert current["status"]["state"] == "current" and current["status"]["available"] == "v" + version
     run("nginx", "-t")
-    print(f"PASS: archive-signed 0.7.2 setup → CI-signed {version} via the packaged updater, "
+    print(f"PASS: archive-signed 0.7.2 setup → CI-signed {version} via the {os.environ['CGPANEL_UPDATER_MODE']} updater, "
           "administrator preference and data retained, snapshot verified, panel and broker healthy")
 
 

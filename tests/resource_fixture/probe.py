@@ -25,7 +25,7 @@ def port():
         return sock.getsockname()[1]
 
 
-def http(number, path):
+def http_get(number, path):
     conn = http.client.HTTPConnection("127.0.0.1", number, timeout=3)
     try:
         conn.request("GET", path)
@@ -132,8 +132,8 @@ def exercise(tenant, worker, sibling, web_port):
 
         def healthy():
             assert panel.poll() is None and ssh.poll() is None
-            assert json.loads(http(panel_port, "/healthz"))["status"] == "ok"
-            assert http(int(web_port), "/")
+            assert json.loads(http_get(panel_port, "/healthz"))["status"] == "ok"
+            assert http_get(int(web_port), "/")
             assert (root / "host.pub").read_text().split()[1] in run(
                 "ssh-keyscan", "-T", "3", "-t", "ed25519", "-p", str(ssh_port), "127.0.0.1")
             maria()
