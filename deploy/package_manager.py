@@ -5,7 +5,6 @@ cover apt-get update. Check both index and dpkg locks and retry only a proven
 lock race after the check. Existing lock files are never removed or truncated.
 """
 import errno
-import fcntl
 import os
 import pathlib
 import subprocess
@@ -15,6 +14,7 @@ LOCKS = ('/var/lib/apt/lists/lock', '/var/lib/dpkg/lock-frontend', '/var/lib/dpk
 
 
 def locked_paths(paths=LOCKS):
+    import fcntl
     busy = []
     for name in paths:
         try:
@@ -38,6 +38,15 @@ def install_packages(packages, *, timeout=1200, locks=LOCKS, poll=2, runner=subp
         return
     if os.environ.get("CGPANEL_APT_CONTEXT")=="1":
         raise RuntimeError("Missing package dependencies in APT context: "+", ".join(packages)+". Repair package dependencies with apt-get -f install; nested APT is forbidden.")
+    log('Preparing required packages: ' + ', '.join(packages), flush=True)
+    apt_commands([['update', '-o', 'APT::Update::Error-Mode=any'], ['install', '-y', *packages]],
+                 timeout=timeout, locks=locks, poll=poll, runner=runner, log=log)
+
+
+def apt_commands(commands, *, timeout=1200, locks=LOCKS, poll=2, runner=subprocess.run, log=print,
+                 configuring=False, before_run=None):
+    if os.environ.get('CGPANEL_APT_CONTEXT') == '1':
+        raise RuntimeError('Nested APT is forbidden during package configuration.')
     deadline = time.monotonic() + timeout
     announced = False
 
@@ -61,10 +70,13 @@ def install_packages(packages, *, timeout=1200, locks=LOCKS, poll=2, runner=subp
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('Package preparation timed out; CGPanel has not been stopped')
+            if before_run is not None:
+                before_run()
             result = runner(['apt-get', '-o', 'DPkg::Lock::Timeout=60', *arguments],
-                            env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'},
+                            env={**os.environ, 'DEBIAN_FRONTEND': 'noninteractive', 'LC_ALL': 'C'},
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            timeout=remaining, check=False)
+                            # Never SIGKILL a running dpkg transaction on a downloader timeout.
+                            timeout=None if configuring else remaining, check=False, errors='replace')
             output = result.stdout or ''
             if output:
                 log(output, end='' if output.endswith('\n') else '\n', flush=True)
@@ -73,7 +85,7 @@ def install_packages(packages, *, timeout=1200, locks=LOCKS, poll=2, runner=subp
             # Another APT may have won between our check and apt-get acquiring its
             # own lock. Never retry repository/signature/installation failures here.
             lower = output.lower()
-            if any(marker in lower for marker in ('could not get lock', 'unable to acquire the dpkg frontend lock', 'unable to lock directory', 'unable to lock the administration directory')):
+            if not configuring and any(marker in lower for marker in ('could not get lock', 'unable to acquire the dpkg frontend lock', 'unable to lock directory', 'unable to lock the administration directory')):
                 if time.monotonic() >= deadline:
                     raise TimeoutError('Package manager remained busy during update preparation')
                 if not announced:
@@ -83,6 +95,5 @@ def install_packages(packages, *, timeout=1200, locks=LOCKS, poll=2, runner=subp
                 continue
             raise RuntimeError('apt-get ' + arguments[0] + ' failed (exit ' + str(result.returncode) + '):\n' + output[-6000:])
 
-    log('Preparing required packages: ' + ', '.join(packages), flush=True)
-    apt(['update','-o','APT::Update::Error-Mode=any'])
-    apt(['install', '-y', *packages])
+    for arguments in commands:
+        apt(arguments)
