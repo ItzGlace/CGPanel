@@ -1,3 +1,4 @@
+import { renderDashboard } from "/dashboard.js";
 import { databaseWorkspace, formatStorage } from "/database-studio.js";
 import { mailPanel } from "/mail.js";
 import { workspaceTools } from "/workspace.js";
@@ -612,116 +613,8 @@ function startTour(){
   const keys=e=>{if(e.key==='Escape'){end();return}if(e.key==='Tab'){const buttons=[...card.querySelectorAll('button:not(:disabled)')];if(e.shiftKey&&document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1).focus()}else if(!e.shiftKey&&document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0].focus()}}};document.addEventListener('keydown',keys);draw();
 }
 document.addEventListener('click',e=>{if(e.target.closest('[data-help-tour]'))startTour();if(e.target.closest('[data-help-app]'))modal('What is an application?','<p class="text-sm leading-7 text-slate-600">An application is your project: its files, language runtime, environment variables, and startup command. It runs in an isolated container without host root access. Use a web application for a website or API, or a worker for a Telegram bot and background processing. A domain directs visitors to a web application. Databases are managed separately and connected using credentials in your application configuration.</p>','',null)});
-const tool = (page, title, subtitle, icon) =>
-  `<a class="tool group flex items-center gap-3 rounded-lg p-3 text-left transition motion-reduce:transition-none hover:bg-[#f3f7f0] [&_strong]:block [&_strong]:text-[11px] [&_strong]:font-medium [&_small]:mt-1 [&_small]:block [&_small]:text-[10px] [&_small]:text-slate-400" href="#${page}"><span class="tool-icon flex size-10 shrink-0 items-center justify-center rounded-xl border border-slate-200/70 bg-white text-emerald-700/70 transition group-hover:border-emerald-200 group-hover:bg-white group-hover:text-emerald-700">${glyph(pages[page][2], "size-5")}</span><span><strong>${title}</strong><small>${subtitle}</small></span></a>`;
-function toolGroup(title, items) {
-  return `<section class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs"><div class="card-head flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_small]:text-[9px] [&_small]:font-medium [&_small]:tracking-wider [&_small]:text-slate-400"><h3>${title}</h3><small>${items.length} TOOLS</small></div><div class="tools-grid grid grid-cols-1 gap-1 p-3 sm:grid-cols-3">${items.map((i) => tool(...i)).join("")}</div></section>`;
-}
-async function dashboard() {
-  const budget=await api("/v5/users/"+me.id+"/budget");
-  const d = await api("/overview");
-  if (current !== "home") return;
-  const c = d.counts;
-  const memory = d.host.memory || [];
-  const total = parseInt((memory[0] || "").split(":")[1]) || 0;
-  const available = parseInt((memory[2] || "").split(":")[1]) || 0;
-  const used = total ? Math.round(((total - available) / total) * 100) : 0;
-  $("#content").innerHTML =
-    `<div class="stats mb-7 grid grid-cols-2 gap-3 xl:grid-cols-4 xl:gap-4">${[
-      ["Applications", c.apps || 0, "Ready for your next idea", "boxes"],
-      ["Domains", c.domains || 0, "Connected to your workspace", "globe"],
-      [
-        "Databases",
-        c.databases || 0,
-        "Isolated database identities",
-        "database",
-      ],
-      ["Backups", c.backups || 0, "Application snapshots", "archive"],
-    ]
-      .map(
-        ([label, n, sub, icon]) =>
-          `<div class="stat group rounded-xl border border-slate-200/70 bg-white p-5 shadow-xs motion-safe:animate-enter transition motion-reduce:transition-none hover:border-emerald-200"><div class="stat-label flex items-center justify-between text-[11px] font-medium text-slate-400 [&_i]:rounded-lg [&_i]:bg-[#f1f5ee] [&_i]:p-2 [&_i]:text-emerald-700/70">${label}<i>${glyph(icon, "size-5")}</i></div><div class="stat-number mb-1 mt-3 text-[32px] font-medium leading-tight tracking-tight text-slate-800">${n}</div><small class="text-[10px] text-slate-400">${sub}</small></div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="dashboard-grid grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_280px]"><div><div class="welcome-card relative mb-6 flex min-h-56 items-center overflow-hidden rounded-xl bg-forest p-6 text-white sm:p-7 [&_h2]:relative [&_h2]:z-10 [&_h2]:mb-3 [&_h2]:max-w-80 [&_h2]:text-[25px] [&_h2]:font-medium [&_h2]:tracking-tight [&_p]:relative [&_p]:z-10 [&_p]:text-xs [&_p]:leading-6 [&_p]:text-emerald-50/45 [&_.eyebrow]:text-mint [&_a]:relative [&_a]:z-10"><div><div class="eyebrow mb-2 text-[9px] font-semibold tracking-[.18em] text-slate-400">BUILD SOMETHING GREAT</div><h2>Welcome back, ${esc(me.username)}.</h2><p>Your next website, API, or bot starts here.<br>Give your ideas a place to grow.</p><a href="#apps" class="mt-5 inline-flex items-center gap-3 rounded-lg bg-mint px-4 py-2.5 text-xs font-medium text-forest transition motion-reduce:transition-none hover:bg-lime-200"><img class="size-6 object-contain" src="/assets/deploy.png" alt="">Deploy an application ${glyph("arrow-up-right", "size-4")}</a></div><img class="hidden sm:block absolute -right-5 top-0 size-52 object-contain opacity-90 sm:right-0 sm:size-60" src="/assets/deploy.png" alt=""></div><input id="tool-search" class="search-tools mb-6 w-full rounded-xl border border-slate-200/70 bg-white px-5 py-3.5 text-xs outline-none transition placeholder:text-slate-400 focus:border-emerald-400 focus:ring-4 focus:ring-emerald-50" placeholder="Search your tools — domains, databases, terminal…" aria-label="Find a tool">${toolGroup(
-      "Applications & files",
-      [
-        ["apps", "Application manager", "Deploy websites & bots"],
-        ["files", "File manager", "Browse your workspace"],
-        ["terminal", "Terminal", "Packages & commands"],
-        ["backup-center", "Full backups", "Files, SQL & remote storage"],
-        ["schedules", "Scheduled tasks", "Automate your work"],
-        ["apps", "Runtime catalog", "Python, PHP, Java & more"],
-      ],
-    )}${toolGroup("Domains & databases", [
-      ["domains", "Domains", "Assign & connect"],
-      ["dns", "DNS zone editor", "A, AAAA, MX, TXT & more"],
-      ["certificates", "SSL / TLS & CDN", "Certificates & DNS export"],
-      ["databases", "MySQL databases", "Create & manage"],
-      ["databases", "PostgreSQL databases", "SQL for your apps"],
-      ["databases", "Remote database access", "Control access by IP"],
-    ])}${toolGroup("Monitoring & automation", [
-      ["monitoring", "Website monitoring", "Uptime & Telegram alerts"],
-      ["analytics", "Website analytics", "Visitors, heatmaps & SEO"],
-      ["integrations", "Integrations", "Telegram, S3 & SSH"],
-      ["egress", "Outgoing traffic", "Application SOCKS routing"],
-      ["jobs", "Background jobs", "Progress & delivery results"],
-      ["backups", "Legacy snapshots", "Workspace-only archives"],
-    ])}${toolGroup("Security & administration", [
-      ["security", "Security center", "View active protections"],
-      [
-        me.role === "admin" ? "blocks" : "settings",
-        "Access controls",
-        "IP rules & account access",
-      ],
-      [
-        me.role === "admin" ? "users" : "settings",
-        "Account manager",
-        "Users & permissions",
-      ],
-      ["audit", "Activity log", "Review recent changes"],
-      ["settings", "Account settings", "Password & session"],
-      ["security", "Resource isolation", "Containers & permissions"],
-    ])}</div><aside class="dashboard-aside grid gap-0 sm:grid-cols-2 sm:gap-5 xl:block"><section class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs aside-card p-5 [&_h3]:mb-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_p]:mb-4 [&_p]:text-xs [&_p]:text-slate-400"><h3>Server information</h3><div class="server-meta flex items-center gap-3 border-b border-slate-100 pb-4 [&_b]:block [&_b]:text-xs [&_b]:font-medium [&_small]:text-[10px] [&_small]:text-slate-400"><span class="server-symbol flex size-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-500">${glyph("server", "size-5")}</span><div><b>CGPanel host</b><small>${d.host.agent === "online" ? "Agent connected" : "Tenant workspace"}</small></div></div><div class="detail-line mt-4 flex justify-between gap-2 text-[11px] text-slate-400 [&_strong]:font-medium [&_strong]:text-slate-600"><span>Account</span><strong>${me.role === "admin" ? "Administrator" : "Tenant"}</strong></div><div class="detail-line mt-4 flex justify-between gap-2 text-[11px] text-slate-400 [&_strong]:font-medium [&_strong]:text-slate-600"><span>Panel version</span><strong>${esc(d.version)} alpha</strong></div><div class="detail-line mt-4 flex justify-between gap-2 text-[11px] text-slate-400 [&_strong]:font-medium [&_strong]:text-slate-600"><span>Control plane</span><strong>Rust / Axum</strong></div>${total ? `<div class="meter mt-5"><div class="meter-label flex justify-between text-[11px] text-slate-400 [&_b]:font-medium [&_b]:text-emerald-700"><span>Host memory</span><b>${used}%</b></div><div class="meter-track mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"><div class="meter-fill h-full rounded-full bg-emerald-600" data-percent="${used}"></div></div></div><div class="detail-line mt-4 flex justify-between gap-2 text-[11px] text-slate-400 [&_strong]:font-medium [&_strong]:text-slate-600"><span>Load average</span><strong>${esc(String(d.host.load).split(" ").slice(0, 3).join(" / "))}</strong></div>` : ""}<div class="notice-line mt-5 border-t border-slate-100 pt-4 text-[10px] text-emerald-600">● ${d.host.agent === "online" ? "Host agent online" : "Account connected"}</div></section><section class="card mb-5 overflow-hidden rounded-xl border shadow-xs security-card relative overflow-hidden border-emerald-200/50 bg-[#edf4e8] p-5 [&_h3]:relative [&_h3]:max-w-40 [&_h3]:text-lg [&_h3]:font-medium [&_h3]:leading-snug [&_h3]:text-forest [&_p]:relative [&_p]:mb-5 [&_p]:mt-3 [&_p]:text-[11px] [&_p]:text-emerald-900/45 [&_a]:relative [&_a]:text-[11px] [&_a]:font-medium [&_a]:text-emerald-800"><img class="absolute -right-5 -top-5 size-32 object-contain opacity-90" src="/assets/security.png" alt=""><div class="eyebrow mb-2 text-[9px] font-semibold tracking-[.18em] text-slate-400 relative">SECURITY BY DESIGN</div><h3>Separate spaces.<br>Clear boundaries.</h3><p>Rootless application containers, tenant permissions, and a restricted provisioning service.</p><a href="#security"><span class="inline-flex items-center gap-2"><img class="size-6 object-contain" src="/assets/security.png" alt="">Explore your security controls ${glyph("arrow-up-right", "size-3.5")}</span></a></section><section class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs"><div class="card-head flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_small]:text-[9px] [&_small]:font-medium [&_small]:tracking-wider [&_small]:text-slate-400"><h3>Recent activity</h3><a href="#audit"><small>VIEW ALL ↗</small></a></div><div class="events px-5 py-1">${
-      d.events
-        .slice(0, 5)
-        .map(
-          (e) =>
-            `<div class="event flex items-center gap-3 border-b border-slate-100 py-3.5 last:border-b-0 [&_b]:block [&_b]:text-[11px] [&_b]:font-medium [&_small]:text-[9px] [&_small]:text-slate-400"><span class="event-dot flex size-7 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">${glyph("activity", "size-3")}</span><div><b>${esc(e.action.replaceAll("_", " "))}</b><small>${esc(e.actor)} · ${esc(e.created)} UTC</small></div></div>`,
-        )
-        .join("") ||
-      '<p class="empty flex flex-col items-center px-5 py-16 text-center [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-medium [&_p]:mb-6 [&_p]:text-sm [&_p]:text-slate-400">No activity yet.</p>'
-    }</div></section></aside></div>`;
-  $("#content").insertAdjacentHTML("afterbegin",budgetSummary(budget));
-  $("#tool-search").oninput = (e) =>
-    document
-      .querySelectorAll(".tool")
-      .forEach(
-        (t) =>
-          (t.hidden = !t.textContent
-            .toLowerCase()
-            .includes(e.target.value.toLowerCase())),
-      );
-  document
-    .querySelectorAll("[data-percent]")
-    .forEach((e) =>
-      e.classList.add(
-        [
-          "w-0",
-          "w-[10%]",
-          "w-[20%]",
-          "w-[30%]",
-          "w-[40%]",
-          "w-[50%]",
-          "w-[60%]",
-          "w-[70%]",
-          "w-[80%]",
-          "w-[90%]",
-          "w-full",
-        ][Math.min(10, Math.round(Number(e.dataset.percent) / 10))],
-      ),
-    );
+function dashboard() {
+  renderDashboard({ root: $("#content"), me, api, esc, signal: routeController.signal });
 }
 function ownerName(id) {
   return (
