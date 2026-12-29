@@ -40,6 +40,7 @@ jobs:
       - run: CGPANEL_DNS_FIXTURE_OUT=/tmp/cgpanel-generated.zone cargo test --locked
       - run: cargo build --locked --bin cgpanel-workspace && python3 tests/workspace.py
       - run: cargo build --locked --bin cgpanel && python3 tests/admin_api.py
+      - run: python3 tests/resource_limits.py && python3 tests/installer_progress.py && python3 tests/panel_proxy.py
       - run: python3 tests/certbot_installer.py && python3 tests/rclone_installer.py && python3 tests/package_manager.py && python3 tests/updater_errors.py && python3 tests/installer.py
       - run: python3 tests/release_features.py && python3 tests/monitor_alerts.py
       - run: npx playwright install --with-deps chromium
@@ -64,6 +65,7 @@ jobs:
       - run: bash tests/build_upgrade_baseline.sh
       - run: docker build -t cgpanel-upgrade-test -f tests/upgrade-tools.Dockerfile tests
       - run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/project:ro" -e CGPANEL_DISPOSABLE_TEST=1 cgpanel-upgrade-test python3 tests/analytics_nginx.py
+      - run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/project:ro" -e CGPANEL_DISPOSABLE_TEST=1 cgpanel-upgrade-test python3 tests/panel_proxy.py
       - name: Verify legacy upgrade, preflight failure and rollback
         run: |
           set -e
@@ -132,3 +134,4 @@ jobs:
             -e "CGPANEL_UPGRADE_BUNDLE=/candidate/upgrade-package/bundle/CGPanel-v$version-linux-x86_64.tar.gz" \
             -e "CGPANEL_UPGRADE_DEB=/candidate/upgrade-package/bundle/cgpanel_${version}_amd64.deb" \
             cgpanel-package-test python3 tests/upgrade.py package
+          bash tests/upgrade_from_072.sh "$version"
