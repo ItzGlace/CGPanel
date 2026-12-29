@@ -4,6 +4,7 @@ mod backups_agent;
 mod console_agent;
 mod cron_agent;
 mod database_agent;
+mod deployment_agent;
 mod egress_agent;
 mod integrations_agent;
 mod mail_agent;
@@ -307,10 +308,13 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
         (1..=65535).contains(&container_port),
         "Container port must be 1–65535"
     );
+    deployment_agent::set(op, "Preparing the tenant account");
     tenant(&op.tenant).await?;
     if op.action == "create_app" && !s(&op.data, "version").is_empty() {
+        deployment_agent::preparing(op, runtime);
         workspace_agent::prepare(&op.tenant, runtime, s(&op.data, "version")).await?;
     }
+    deployment_agent::set(op, "Preparing the workspace");
     let dir = appdir(&op.tenant, &op.id);
     tokio::fs::create_dir_all(&dir).await?;
     if !["egress_configure", "runtime_configure", "runtime_activate"].contains(&op.action.as_str())
@@ -356,6 +360,7 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
     };
     ensure!(port < 40000, "Application port range exhausted");
     reg.ports = reg.ports.max(port);
+    deployment_agent::set(op, "Configuring the application network");
     let proxy_network = egress_agent::prepare(reg, op, port).await?;
     let user_namespace = if proxy_network.is_empty() {
         "keep-id:uid=1000,gid=1000".to_owned()
@@ -471,6 +476,7 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
         }
     }
     a.extend(args(&[&image, "sh", "-c", command]));
+    deployment_agent::set(op, "Starting the application container");
     pod(&op.tenant, a, None, 300).await?;
     let mut d = op.data.clone();
     for key in ["memory_mb", "cpu_millis", "disk_mb"] {
@@ -1507,6 +1513,7 @@ async fn main() -> Result<()> {
                 return;
             }
             let result = match serde_json::from_str::<Operation>(&line) {
+                Ok(op) if op.action == "deployment_status" => deployment_agent::status(&op),
                 Ok(op) if op.action == "tenant_delete" => retirement_agent::purge(&reg, op).await,
                 Ok(op) if op.action == "console_stream" => {
                     static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
@@ -1574,6 +1581,7 @@ async fn main() -> Result<()> {
                 }
                 Ok(op) => {
                     let mut reg = reg.lock().await;
+                    let _deployment = deployment_agent::track(&op);
                     let result = execute(&mut reg, op).await;
                     if let Err(e) = save(&reg).await {
                         Err(e)

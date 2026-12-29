@@ -113,7 +113,9 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
             .is_empty(),
         "Disable outgoing proxy before changing runtime; re-enable it afterwards"
     );
+    deployment_agent::preparing(op, runtime);
     let image = prepare(&op.tenant, runtime, version).await?;
+    deployment_agent::set(op, "Staging the previous runtime for recovery");
     let previous = format!("{}_previous", container(&op.id));
     ensure!(
         pod(
@@ -170,6 +172,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
     )
     .await;
     let mut health = if result.is_ok() {
+        deployment_agent::set(op, "Checking the new container");
         tokio::time::sleep(Duration::from_secs(4)).await;
         pod(
             &op.tenant,
@@ -188,6 +191,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
         false
     };
     if health {
+        deployment_agent::set(op, "Activating the new runtime");
         // Older supported Podman releases cannot change restart policy in place.
         // Validate without automatic restarts, then create the normal container.
         let activation = async {
@@ -221,6 +225,7 @@ pub async fn runtime(reg: &mut Registry, op: &Operation) -> Result<Value> {
         health = activation.is_ok();
     }
     if !health {
+        deployment_agent::set(op, "Restoring the previous container");
         let _ = pod(
             &op.tenant,
             args(&["rm", "-f", "--ignore", &container(&op.id)]),
@@ -438,7 +443,9 @@ pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
         },
         true,
     )?;
+    deployment_agent::set(op, "Pulling the IDE image");
     pod(&op.tenant, args(&["pull", image]), None, 600).await?;
+    deployment_agent::set(op, "Starting the IDE container");
     let password = if op.data["rotate"] == true || s(&item.data, "ide_password").is_empty() {
         random_secret()
     } else {
@@ -506,6 +513,7 @@ pub async fn ide(reg: &mut Registry, op: &Operation) -> Result<Value> {
         "/workspace",
     ]));
     pod(&op.tenant, options, None, 90).await?;
+    deployment_agent::set(op, "Checking IDE readiness");
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(2))
