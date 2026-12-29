@@ -231,7 +231,7 @@ async fn network_range(Json(value): Json<Value>) -> Api<Value> {
     Ok(Json(json!(ranges)))
 }
 
-async fn console(
+pub(super) async fn console(
     State(app): State<App>,
     Extension(user): Extension<Identity>,
     Path(rid): Path<String>,

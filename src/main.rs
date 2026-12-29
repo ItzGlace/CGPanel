@@ -29,6 +29,7 @@ mod accounts;
 mod admin_api;
 mod database_admin;
 mod documentation;
+mod live;
 mod login_security;
 mod mail;
 mod mcp;
@@ -45,6 +46,7 @@ struct App {
     agent: String,
     secure: bool,
     writes: Arc<Mutex<()>>,
+    live: Arc<live::Hub>,
 }
 #[derive(Clone, Serialize)]
 struct Identity {
@@ -207,6 +209,11 @@ async fn authenticate(State(app): State<App>, mut req: Request, next: Next) -> R
     {
         return forbidden().into_response();
     }
+    let session = live::Session {
+        token_hash: digest(token),
+        peer,
+    };
+    req.extensions_mut().insert(session);
     req.extensions_mut().insert(identity);
     next.run(req).await
 }
@@ -951,6 +958,7 @@ async fn main() -> anyhow::Result<()> {
         agent: std::env::var("CGPANEL_AGENT_SOCKET").unwrap_or("/run/cgpanel/agent.sock".into()),
         secure: std::env::var("CGPANEL_INSECURE_LOCAL").unwrap_or_default() != "1",
         writes: Default::default(),
+        live: Default::default(),
     };
     v2::start(app.clone())
         .await
@@ -960,6 +968,7 @@ async fn main() -> anyhow::Result<()> {
     let api = Router::new()
         .merge(admin_api::routes())
         .merge(documentation::routes())
+        .merge(live::routes())
         .merge(v2::routes())
         .merge(v4::routes())
         .merge(v5::routes())
