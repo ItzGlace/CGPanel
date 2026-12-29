@@ -71,7 +71,11 @@ server {
  add_header Strict-Transport-Security 'max-age=31536000' always;
  location / {
   proxy_pass http://127.0.0.1:2082;
-  proxy_set_header Host $host;
+  proxy_http_version 1.1;
+  proxy_set_header Host $http_host;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $cg_connection;
+  proxy_buffering off;
   proxy_set_header X-CGPanel-Client-IP $remote_addr;
   proxy_set_header X-Forwarded-Proto https;
   proxy_read_timeout 370s;

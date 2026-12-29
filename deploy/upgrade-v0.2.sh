@@ -19,6 +19,10 @@ install -d -m 0700 "$CG_SNAPSHOT/bin" "$CG_SNAPSHOT/etc"
 cp -a /etc/cgpanel "$CG_SNAPSHOT/etc/"
 cp -a /var/lib/cgpanel-agent/registry.json "$CG_SNAPSHOT/"
 cp -a /usr/local/bin/cgpanel /usr/local/bin/cgpanel-agent "$CG_SNAPSHOT/bin/"
+if [[ -f /etc/nginx/conf.d/01-cgpanel.conf ]]; then
+ cp -a /etc/nginx/conf.d/01-cgpanel.conf "$CG_SNAPSHOT/etc/"
+ python3 deploy/panel_proxy.py
+fi
 systemctl stop cgpanel cgpanel-agent
 install -m 0755 target/release/cgpanel target/release/cgpanel-agent /usr/local/bin/
 systemctl start cgpanel-agent cgpanel

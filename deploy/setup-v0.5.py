@@ -118,7 +118,7 @@ unit=pathlib.Path('/etc/systemd/system/vsftpd.service.d');unit.mkdir(exist_ok=Tr
 (unit/'cgpanel.conf').write_text('[Service]\nProtectSystem=full\nPrivateTmp=true\nProtectKernelTunables=true\nProtectKernelModules=true\nProtectControlGroups=true\nRestrictRealtime=true\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\nSystemCallFilter=~@reboot @swap @raw-io @debug\nSystemCallErrorNumber=EPERM\n')
 run('systemctl','daemon-reload')
 run('systemctl','enable','--now','vsftpd');run('systemctl','restart','vsftpd')
-run('nginx','-t');run('systemctl','reload','nginx')
+run('python3',str(root/'deploy/panel_proxy.py'))
 print('CGPanel v0.5 host support ready; site protections remain opt-in.')
 
 run('python3',str(root/'deploy/setup-mail.py'))
