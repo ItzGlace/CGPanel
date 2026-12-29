@@ -82,7 +82,21 @@ jobs:
           done
       - run: docker build -t cgpanel-package-test -f tests/package-tools.Dockerfile tests
       - run: docker run --rm --network none -v "$GITHUB_WORKSPACE:/project:ro" -e CGPANEL_DISPOSABLE_TEST=1 -e CGPANEL_BROKER_BINARY=/project/target/debug/cgpanel-agent cgpanel-package-test python3 tests/retirement_broker.py
+      - name: Build optimized candidate without publishing
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[verify-package]')
+        id: candidate
+        env:
+          CARGO_BUILD_JOBS: '2'
+          CGPANEL_TEST_BINARY: target/release/cgpanel
+          CGPANEL_WORKSPACE_BIN: target/release/cgpanel-workspace
+        run: |
+          cargo build --release --locked --bins
+          python3 tests/admin_api.py
+          python3 tests/release_features.py
+          python3 tests/workspace.py
       - name: Verify signed APT package and package upgrade
+        env:
+          OPTIMIZED: ${{ steps.candidate.outcome == 'success' }}
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/cgpanel-apt-check.log") 2>&1
@@ -96,7 +110,15 @@ jobs:
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           python3 deploy/install-rclone.py --download-only target/downloads/rclone-v1.75.1-linux-amd64.zip
           python3 deploy/install-certbot.py --download-only target/downloads/certbot-5.10.0-cp312-amd64.tar.gz
-          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/upgrade-package" python3 scripts/package_deb.py "$GITHUB_WORKSPACE/target/upgrade-package/bundle"
+          bundle="$GITHUB_WORKSPACE/target/upgrade-package/bundle"
+          if [[ "$OPTIMIZED" == true ]]; then
+            python3 scripts/package_release.py "$bundle"
+            python3 scripts/package_deb.py "$bundle"
+            (cd "$bundle" && sha256sum cgpanel_*.deb >> SHA256SUMS)
+            python3 tests/release_artifacts.py "$bundle"
+          else
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/upgrade-package" python3 scripts/package_deb.py "$bundle"
+          fi
           export GNUPGHOME="$RUNNER_TEMP/cgpanel-test-signing"
           install -d -m 0700 "$GNUPGHOME"
           trap 'rm -rf -- "$GNUPGHOME"' EXIT
