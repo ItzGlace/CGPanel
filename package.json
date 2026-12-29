@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:css": "tailwindcss -i web/input.css -o web/style.css --minify",
-    "check:ui": "node --check web/app.js && node --check web/live.js && node --check web/database-studio.js && node --check web/icons.js && node --check web/features.js && node --check web/tracker.js && node --check web/documentation.js && node --check web/workspace.js && node --check web/mail.js && node --check web/nav-icons.js"
+    "check:ui": "node --check web/app.js && node --check web/live.js && node --check web/allocations.js && node --check web/dashboard.js && node --check web/database-studio.js && node --check web/icons.js && node --check web/features.js && node --check web/tracker.js && node --check web/documentation.js && node --check web/workspace.js && node --check web/mail.js && node --check web/nav-icons.js"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.0",

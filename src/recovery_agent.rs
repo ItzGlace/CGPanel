@@ -70,7 +70,9 @@ fn decide(data: &Value, boot: &str, state: &Observation<'_>, burst: bool) -> Dec
     let previous = s(data, "recovery_boot_id");
     // A crashing container may spend almost all of its time between launches.
     // Podman stop records a user stop even while cleanup is queuing a restart.
-    if burst && state.unbounded && wanted != Some(false)
+    if burst
+        && state.unbounded
+        && wanted != Some(false)
         && matches!(state.status, "running" | "stopped" | "exited")
     {
         return Decision::StopLoop;
@@ -347,7 +349,10 @@ mod tests {
         assert_eq!(decide(&json!({}), "boot", &state, true), Decision::StopLoop);
         state.status = "exited";
         assert_eq!(decide(&json!({}), "boot", &state, true), Decision::StopLoop);
-        assert_eq!(decide(&json!({"run_on_boot":false}), "boot", &state, true), Decision::None);
+        assert_eq!(
+            decide(&json!({"run_on_boot":false}), "boot", &state, true),
+            Decision::None
+        );
         state.status = "running";
         assert!(!guard.burst(&state, t + Duration::from_secs(91)));
         state.id = "other";

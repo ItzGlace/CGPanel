@@ -4,6 +4,8 @@
 @import "./live.css";
 @import "./pages.css";
 @import "./updates.css";
+@import "./dashboard.css";
+@source "./dashboard.js";
 @source "./live.js";
 @source "./allocations.js";
 @source "./index.html";

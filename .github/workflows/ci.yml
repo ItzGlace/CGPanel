@@ -40,11 +40,16 @@ jobs:
       - run: CGPANEL_DNS_FIXTURE_OUT=/tmp/cgpanel-generated.zone cargo test --locked
       - run: cargo build --locked --bin cgpanel-workspace && python3 tests/workspace.py
       - run: cargo build --locked --bin cgpanel && python3 tests/admin_api.py
+      - run: python3 tests/apt_publication.py && python3 tests/updater_channel.py
       - run: python3 tests/resource_limits.py && python3 tests/installer_progress.py && python3 tests/panel_proxy.py
       - run: python3 tests/certbot_installer.py && python3 tests/rclone_installer.py && python3 tests/package_manager.py && python3 tests/updater_errors.py && python3 tests/installer.py
       - run: python3 tests/release_features.py && python3 tests/monitor_alerts.py
       - run: npx playwright install --with-deps chromium
       - run: node tests/database_studio.cjs
+      - run: node tests/dashboard.cjs && node tests/updates.cjs
+      - run: node --test tests/live_client.mjs
+      - run: python3 tests/live.py
+      - run: python3 tests/deployment.py
       - run: python3 tests/browser_features.py
       - run: python3 tests/accounts.py && python3 tests/analytics.py && python3 tests/mfa.py && python3 tests/protection.py
       - run: python3 tests/sftp_policy.py && python3 tests/firewall_migration.py
@@ -135,3 +140,23 @@ jobs:
             -e "CGPANEL_UPGRADE_DEB=/candidate/upgrade-package/bundle/cgpanel_${version}_amd64.deb" \
             cgpanel-package-test python3 tests/upgrade.py package
           bash tests/upgrade_from_072.sh "$version"
+
+  isolation:
+    name: Verify memory isolation on a fresh VM
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: toolchain
+        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target/debug/.fingerprint
+            target/debug/deps
+            target/debug/build
+          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked --bin cgpanel
+      - run: CGPANEL_DISPOSABLE_TEST=1 bash tests/resource_exhaustion.sh

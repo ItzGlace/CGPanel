@@ -33,14 +33,14 @@ schemas = {
     'Identity': obj({'id': S, 'username': S, 'role': enum('admin', 'user'), 'csrf': {'type': 'string', 'description': 'Empty for bearer authentication.'}}),
     'System': obj({'version': S, 'counts': O, 'events': array(O), 'host': O}),
     'UpdateStatus': obj({
-        'installed': S, 'channel': enum('apt', 'github'), 'config': obj({'enabled': B}),
+        'installed': S, 'channel': enum('apt', 'github', 'unknown'), 'config': obj({'enabled': B, 'valid': B}),
         'status': obj({'state': S, 'channel': S, 'installed': S, 'available': S,
                        'checked_at': I, 'updated_at': I, 'stage': S,
                        'progress': {'type': 'integer', 'minimum': 0, 'maximum': 100},
                        'error': S, 'release_url': S, 'release_notes': S}),
     }),
     'LiveSnapshot': obj({
-        'type': enum('snapshot'), 'sampled_at': I,
+        'type': enum('snapshot'), 'sampled_at': I, 'user_id': S,
         'metrics': obj({'host': O, 'applications': array(O)}),
         'jobs': array(ref('Job')), 'updates': ref('UpdateStatus'),
         'logs': obj({'app_id': S, 'output': S}),
@@ -138,14 +138,14 @@ endpoint('/api/admin/openapi.json','get','Download OpenAPI contract','Administra
 endpoint('/api/docs','get','List accessible documentation','Documentation','Tenant guides for all signed-in users; additional API/operations guides for administrators.',response=array(obj({'slug':S,'title':S})))
 endpoint('/api/docs/{slug}','get','Read bundled guide','Documentation','Known slugs: getting-started, features; admin only: operations, api, reference. Returns sanitized HTML and original Markdown.',response=obj({'slug':S,'title':S,'html':S,'markdown':S}))
 endpoint('/api/overview','get','Workspace overview','Resources','Own counts/events for tenants; all counts/events and host health for administrators.',response=ref('System'))
-endpoint('/api/live','get','Open a live session','Live','Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.',session=True)
+endpoint('/api/live','get','Open a live session','Live','Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.',session=True)
 live=paths['/api/live']['get']
 del live['responses']['200']
 live['responses']['101']={'description':'Switching Protocols. Receives subscribed snapshots and control frames.'}
 live['x-websocket-snapshot']=ref('LiveSnapshot')
 endpoint('/api/live/snapshot','get','Read a live snapshot','Live',
          'Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.',
-         parameters=[query('topics','Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.'),query('app_id','Owned application ID for logs.')],
+         parameters=[{**query('topics','Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.'), 'required': True},query('app_id','Owned application ID for logs.')],
          response=ref('LiveSnapshot'),session=True)
 endpoint('/api/users','get','List accounts','Accounts','Administrator only. Includes disabled accounts; no password hashes.',response=array(ref('User')))
 endpoint('/api/users','post','Create tenant account','Accounts','Administrator only. Always creates role user. quota defaults to 10 and is clamped 1–100 per resource kind. allowed_ips is up to 32 CIDRs.','UserCreate',{'username':'site_owner','password':'REPLACE_WITH_PRIVATE_PASSWORD','quota':10,'allowed_ips':[]},response=obj({'id':S,'username':S}))

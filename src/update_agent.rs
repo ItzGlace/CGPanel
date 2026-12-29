@@ -69,7 +69,7 @@ pub(super) async fn status() -> Result<Value> {
         );
     }
     Ok(json!({
-        "installed": installed, "channel": channel, "config": {"enabled":enabled.unwrap_or(false)},
+        "installed": installed, "channel": channel, "config": {"enabled":enabled.unwrap_or(false),"valid":enabled.is_some()},
         "status":status, "repository":"https://github.com/ItzGlace/CGPanel"
     }))
 }

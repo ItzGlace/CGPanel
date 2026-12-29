@@ -5,6 +5,7 @@ Build cgpanel and install Playwright Chromium first, then run python3 tests/live
 No host configuration, Podman, external accounts or administrator privileges needed.
 """
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ OWNERS = {APP_A: ALPHA, APP_B: BRAVO}
 
 
 def populate(path):
-    with sqlite3.connect(path) as db:
+    with closing(sqlite3.connect(path)) as db, db:
         admin = db.execute("SELECT id FROM users WHERE role='admin'").fetchone()[0]
         for uid, name in [(ALPHA, "alpha"), (BRAVO, "bravo"), ("3" * 32, "quota")]:
             db.execute(
@@ -83,7 +84,7 @@ class Broker(socketserver.StreamRequestHandler):
             assert (owner, rid, op["data"]["command"]) == (ALPHA, APP_A, "pwd")
             self.server.commands += 1
             # An independent job completes while the browser remains subscribed.
-            with sqlite3.connect(self.server.database) as db:
+            with closing(sqlite3.connect(self.server.database)) as db, db:
                 db.execute(
                     "INSERT INTO jobs(id,owner,kind,target,status,created,finished) "
                     "VALUES ('job-new',?,'ide',?,'success',unixepoch(),unixepoch())",

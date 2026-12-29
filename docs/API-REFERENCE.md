@@ -604,7 +604,7 @@ Success response schema:
 
 ## GET /api/live
 
-Open a live session. Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.
+Open a live session. Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.
 
 
 HTTP 101 Switching Protocols. Snapshot frames follow the `LiveSnapshot` schema.

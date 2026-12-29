@@ -1157,7 +1157,7 @@
         "tags": [
           "Live"
         ],
-        "description": "Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.",
+        "description": "Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.",
         "security": [
           {
             "SessionCookie": []
@@ -1225,7 +1225,8 @@
             "description": "Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.",
             "schema": {
               "type": "string"
-            }
+            },
+            "required": true
           },
           {
             "name": "app_id",
@@ -5341,13 +5342,17 @@
             "type": "string",
             "enum": [
               "apt",
-              "github"
+              "github",
+              "unknown"
             ]
           },
           "config": {
             "type": "object",
             "properties": {
               "enabled": {
+                "type": "boolean"
+              },
+              "valid": {
                 "type": "boolean"
               }
             }
@@ -5405,6 +5410,9 @@
           },
           "sampled_at": {
             "type": "integer"
+          },
+          "user_id": {
+            "type": "string"
           },
           "metrics": {
             "type": "object",
