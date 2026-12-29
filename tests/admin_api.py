@@ -96,6 +96,10 @@ def main():
                 assert len(tenant.call('/api/docs'))==7
                 assert len(admin.call('/api/docs'))==11
                 tenant.call('/api/v4/updates',status=403)
+                tenant.call('/api/v4/updates','POST',{'action':'apply'},status=403)
+                admin.call('/api/v4/updates','POST',{'action':'check'},status=403,csrf=False)
+                admin.call('/api/v4/updates','POST',{'action':'settings','enabled':'false'},status=400)
+                admin.call('/api/v4/updates','POST',{'action':'unknown'},status=400)
                 for article in admin.call('/api/docs'):
                     doc=admin.call('/api/docs/'+article['slug'])
                     assert '<h1>' in doc['html'] and doc['markdown'].startswith('# ')

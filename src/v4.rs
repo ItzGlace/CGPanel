@@ -108,6 +108,12 @@ async fn update(
     Json(v): Json<Value>,
 ) -> Api<Value> {
     admin_api::require_admin(&user)?;
+    match text(&v, "action") {
+        "settings" if v["enabled"].is_boolean() => {}
+        "settings" => return Err(bad("enabled must be a boolean")),
+        "check" | "apply" => {}
+        _ => return Err(bad("Choose settings, check or apply")),
+    }
     Ok(Json(
         host(&app, &user, "update_configure", &user.id, &user.id, v).await?,
     ))

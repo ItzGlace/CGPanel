@@ -16,6 +16,7 @@ mod security_agent;
 mod services_agent;
 mod tls_agent;
 mod transfers_agent;
+mod update_agent;
 mod workspace_agent;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use cgpanel::{identifier, Operation};
@@ -999,46 +1000,8 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
             }
             Ok(json!({"stopped":true}))
         }
-        "update_status" => {
-            let config = tokio::fs::read_to_string("/etc/cgpanel/updates.json")
-                .await
-                .unwrap_or("{}".into());
-            let status = tokio::fs::read_to_string("/var/lib/cgpanel-updates/status.json")
-                .await
-                .unwrap_or("{}".into());
-            Ok(
-                json!({"installed":env!("CARGO_PKG_VERSION"),"config":serde_json::from_str::<Value>(&config)?,"status":serde_json::from_str::<Value>(&status)?,"repository":"https://github.com/ItzGlace/CGPanel"}),
-            )
-        }
-        "update_configure" => {
-            match s(&op.data, "action") {
-                "settings" => {
-                    ensure!(op.data["enabled"].is_boolean(), "enabled must be a boolean");
-                    atomic(
-                        "/etc/cgpanel/updates.json",
-                        &json!({"enabled":op.data["enabled"]}).to_string(),
-                        0o600,
-                    )
-                    .await?;
-                }
-                "check" => {
-                    run(
-                        "systemctl",
-                        &["start", "--no-block", "cgpanel-update-check.service"],
-                    )
-                    .await?;
-                }
-                "apply" => {
-                    run(
-                        "systemctl",
-                        &["start", "--no-block", "cgpanel-update.service"],
-                    )
-                    .await?;
-                }
-                _ => bail!("Choose settings, check or apply"),
-            };
-            Ok(json!({"accepted":true}))
-        }
+        "update_status" => update_agent::status().await,
+        "update_configure" => update_agent::configure(&op.data).await,
         "tls_issue" | "tls_status" | "tls_panel_ip" | "zone_export" | "cdn_configure" => {
             tls_agent::execute(reg, &op).await
         }
