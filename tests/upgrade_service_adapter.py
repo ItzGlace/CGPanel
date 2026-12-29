@@ -19,7 +19,12 @@ def stop(name):
    time.sleep(.02)
  state[name]={'active':False}
 def start(name):
- if name=='cgpanel':
+ if name=='cgpanel-agent' and os.environ.get('CGPANEL_TEST_START_AGENT')=='1':
+  if state.get(name,{}).get('pid') and alive(state[name]['pid']):return
+  with (ROOT/'agent.log').open('ab') as log:
+   process=subprocess.Popen(['/usr/local/bin/cgpanel-agent'],env={**os.environ,'CGPANEL_PUBLIC_IP':'192.0.2.10'},stdout=log,stderr=log,start_new_session=True)
+  state[name]={'active':True,'pid':process.pid}
+ elif name=='cgpanel':
   if state.get(name,{}).get('pid') and alive(state[name]['pid']):return
   environment={**os.environ,'CGPANEL_DB':'/var/lib/cgpanel/panel.db','CGPANEL_BIND':'127.0.0.1:2082','CGPANEL_AGENT_SOCKET':'/run/cgpanel/agent.sock','CGPANEL_INSECURE_LOCAL':'1'}
   log=(ROOT/'panel.log').open('ab');p=subprocess.Popen(['/usr/local/bin/cgpanel'],env=environment,stdout=log,stderr=log,start_new_session=True,user='cgpanel',group='cgpanel');log.close();state[name]={'active':True,'pid':p.pid}
