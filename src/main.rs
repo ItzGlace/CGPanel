@@ -122,7 +122,7 @@ async fn host(
     rid: &str,
     data: Value,
 ) -> Result<Value, Error> {
-    let result = agent_call(
+    let result = cgpanel::agent_call_timeout(
         &app.agent,
         Operation {
             action: action.into(),
@@ -130,6 +130,7 @@ async fn host(
             id: rid.into(),
             data,
         },
+        if action == "create_app" { 3600 } else { 360 },
     )
     .await;
     audit(
@@ -140,7 +141,11 @@ async fn host(
     )
     .await;
     result.map_err(|e| {
-        tracing::warn!(error=%e,action,"agent operation failed");
+        if action == "create_app" {
+            tracing::warn!(action, rid, "deployment failed");
+        } else {
+            tracing::warn!(error=%e,action,"agent operation failed");
+        }
         bad(e.to_string().chars().take(1200).collect::<String>())
     })
 }
@@ -570,7 +575,7 @@ async fn create_resource(
     Path(kind): Path<String>,
     Json(mut v): Json<Value>,
 ) -> Api<Value> {
-    let _guard = app.writes.lock().await;
+    let guard = app.writes.clone().lock_owned().await;
     let owner = if user.role == "admin" && !text(&v, "owner").is_empty() {
         text(&v, "owner").to_owned()
     } else {
@@ -740,37 +745,80 @@ async fn create_resource(
     } else {
         &name
     });
-    if kind == "apps" {
+    let deployment = if kind == "apps" {
         v = cgpanel::application_input(&v);
-    }
-    let mut request = v.clone();
-    if kind == "apps" && user.role == "admin" {
-        request["administrator"] = json!(true);
-    }
-    let result = host(&app, &user, action, &owner, &rid, request).await?;
-    let mut saved = v;
-    if let Some(m) = saved.as_object_mut() {
-        m.remove("env");
-        m.remove("password");
-    }
-    if let Some(obj) = result.as_object() {
-        for (k, val) in obj {
-            if kind == "apps" && k == "limits" {
-                v5::mirror_limits(&mut saved, val);
-            } else if k != "password" && k != "administrator" {
-                saved[k] = val.clone();
+        // Never copy start commands, environment variables, or broker diagnostics to jobs.
+        let summary = json!({"name":name, "runtime":v["runtime"]}).to_string();
+        Some((app.db.clone(), owner.clone(), rid.clone(), summary))
+    } else {
+        None
+    };
+    let provision = async move {
+        let mut request = v.clone();
+        if kind == "apps" && user.role == "admin" {
+            request["administrator"] = json!(true);
+        }
+        let result = host(&app, &user, action, &owner, &rid, request).await?;
+        let mut saved = v;
+        if let Some(m) = saved.as_object_mut() {
+            m.remove("env");
+            m.remove("password");
+        }
+        if let Some(obj) = result.as_object() {
+            for (k, val) in obj {
+                if kind == "apps" && k == "limits" {
+                    v5::mirror_limits(&mut saved, val);
+                } else if k != "password" && k != "administrator" {
+                    saved[k] = val.clone();
+                }
             }
         }
-    }
-    sqlx::query("INSERT INTO resources(id,owner,kind,name,data) VALUES(?,?,?,?,?)")
-        .bind(&rid)
-        .bind(&owner)
-        .bind(&kind)
-        .bind(&name)
-        .bind(saved.to_string())
-        .execute(&app.db)
-        .await?;
-    Ok(Json(json!({"id":rid,"result":result})))
+        sqlx::query("INSERT INTO resources(id,owner,kind,name,data) VALUES(?,?,?,?,?)")
+            .bind(&rid)
+            .bind(&owner)
+            .bind(&kind)
+            .bind(&name)
+            .bind(saved.to_string())
+            .execute(&app.db)
+            .await?;
+        Ok(Json(json!({"id":rid,"result":result})))
+    };
+    let Some((db, owner, target, summary)) = deployment else {
+        return provision.await;
+    };
+    // Keep the existing synchronous API. Once accepted, the deployment must finish
+    // recording its outcome even if a slow build outlives the HTTP connection.
+    tokio::spawn(async move {
+        let _guard = guard;
+        let job = id();
+        sqlx::query("INSERT INTO jobs(id,owner,kind,target,status,result,created,started) VALUES(?,?,'deployment',?,'running',?,unixepoch(),unixepoch())")
+            .bind(&job)
+            .bind(owner)
+            .bind(target)
+            .bind(summary)
+            .execute(&db)
+            .await?;
+        let result = provision.await;
+        let (status, error) = if result.is_ok() {
+            ("succeeded", "")
+        } else {
+            ("failed", "Deployment did not complete. Check the application and its resource limits before trying again.")
+        };
+        // A status write failure must not invite a duplicate deployment by
+        // turning a successful create response into a failure.
+        if let Err(error) = sqlx::query("UPDATE jobs SET status=?,error=?,finished=unixepoch() WHERE id=? AND status='running'")
+            .bind(status)
+            .bind(error)
+            .bind(&job)
+            .execute(&db)
+            .await
+        {
+            tracing::error!(%job, %error, "could not record deployment outcome");
+        }
+        result
+    })
+    .await
+    .map_err(|_| Error(StatusCode::INTERNAL_SERVER_ERROR, "Deployment interrupted. Check Jobs before trying again.".into()))?
 }
 async fn remove_resource(
     State(app): State<App>,

@@ -179,6 +179,7 @@ async fn retry(
     let kind: String = r.get("kind");
     if [
         "account_delete",
+        "deployment",
         "restore_full",
         "tls",
         "panel_tls",
