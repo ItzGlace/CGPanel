@@ -225,7 +225,7 @@ export function allocationControls({
     const status = sample ? sample.status || "Unknown" : "Unavailable";
     return `<div class="grid grid-cols-[1.4fr_1fr_1fr] gap-3">
       ${meter("RAM · MiB", memory, memoryLimit, `${num(memory)} / ${num(memoryLimit)}`)}
-      ${meter(`CPU · ${num(cores / 1000)} cores`, cpu, 100, Number.isFinite(cpu) ? num(cpu) + "%" : "—")}
+      ${meter(`CPU · ${num(cores / 1000)} ${cores === 1000 ? "core" : "cores"}`, cpu, 100, Number.isFinite(cpu) ? num(cpu) + "%" : "—")}
       ${meter("Tasks", sample?.pids, tasks, `${num(sample?.pids)} / ${num(tasks)}`)}
       </div>
       <div class="mt-2 text-xs ${status === "running" ? "text-emerald-700" : "text-slate-500"}">

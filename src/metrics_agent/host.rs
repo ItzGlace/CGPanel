@@ -81,7 +81,7 @@ fn cpu_busy(first: Cpu, last: Cpu) -> Option<f64> {
     let total = last.total.checked_sub(first.total)?;
     let idle = last.idle.checked_sub(first.idle)?;
     let busy = total.checked_sub(idle)?;
-    (total > 0).then(|| 100.0 * busy as f64 / total as f64)
+    (total > 0).then_some(100.0 * busy as f64 / total as f64)
 }
 
 type Network = BTreeMap<String, (u64, u64)>;

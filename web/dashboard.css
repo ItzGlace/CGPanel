@@ -131,7 +131,7 @@
   font-size:.72rem;
   touch-action:pan-y;
 }
-.overview-graph { flex:1; min-width:0; position:relative; cursor:crosshair; }
+.overview-graph { container-type:inline-size; flex:1; min-width:0; position:relative; cursor:crosshair; }
 .overview-graph svg {
   position:absolute;
   inset:0;
@@ -146,9 +146,12 @@
 .overview-graph .overview-cursor { stroke:var(--muted); opacity:.55; }
 .overview-x, .overview-y { display:flex; justify-content:space-between; }
 .overview-x { position:absolute; top:calc(100% + .55rem); width:100%; }
-.overview-x span { width:0; display:flex; justify-content:center; }
+.overview-x span { white-space:nowrap; font-variant-numeric:tabular-nums; width:0; display:flex; justify-content:center; }
 .overview-x span:first-child { justify-content:start; }
 .overview-x span:last-child { justify-content:end; }
+@container (max-width: 350px) {
+  .overview-x span:nth-child(even):not(:last-child) { display:none; }
+}
 .overview-y { flex-direction:column; align-items:end; line-height:0; white-space:nowrap; }
 .overview-row { padding:.48rem 0; border-bottom:1px solid var(--line); font-size:.84rem; overflow-wrap:anywhere; }
 .overview-row:last-child { border:none; padding-bottom:0; }
