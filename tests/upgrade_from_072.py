@@ -89,7 +89,10 @@ def exercise(repository):
     base = f"http://127.0.0.1:{repository.server_port}"
     sources.write_text(f"deb [signed-by=/project/deploy/cgpanel-archive-keyring.gpg] {base}/baseline ./\n")
     config = fixture / "apt.conf"
-    config.write_text(f'Dir::Etc::sourcelist "{sources}";\nDir::Etc::sourceparts "-";\n')
+    # apt-get sanitizes PATH before invoking maintainer scripts. Keep the
+    # offline container's service adapters visible inside real dpkg as well.
+    config.write_text(f'Dir::Etc::sourcelist "{sources}";\nDir::Etc::sourceparts "-";\n'
+                      'DPkg::Path "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";\n')
     os.environ["APT_CONFIG"] = str(config)
     run("apt-get", "-o", "APT::Update::Error-Mode=any", "update")
     run("apt-get", "install", "-y", "cgpanel=0.7.2")
@@ -168,6 +171,12 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as repository:
         save) test "$2" = -o && touch "$3" ;;
         *) exit 1 ;;
     esac""")
+    # Some releases of APT enforce a compile-time dpkg PATH. Install the
+    # same adapters inside this throwaway, network-isolated container only.
+    for path in ("/usr/bin/systemctl", "/usr/sbin/nft", "/usr/sbin/sysctl"):
+        binary = Path(path)
+        if binary.is_file() and not binary.is_symlink():
+            shutil.copy2(Path("/usr/local/bin") / binary.name, binary)
     Path("/run/sshd").mkdir(exist_ok=True)
     Path("/run/cgpanel").mkdir(exist_ok=True)
     run("ssh-keygen", "-A")
