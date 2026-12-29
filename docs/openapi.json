@@ -3251,7 +3251,7 @@
         "tags": [
           "Resources"
         ],
-        "description": "Own account or administrator. Returns budget, allocated, remaining, and per-application enforcement.",
+        "description": "Own account or administrator. Returns total, allocated, free, application limits and account isolation status. Check isolation.enforced and swap_supported before relying on limits.",
         "security": [
           {
             "AdminBearer": []
@@ -3300,7 +3300,7 @@
         "tags": [
           "Administration"
         ],
-        "description": "Administrator only. Cannot set below existing allocations. Disk covers application workspaces, not mail, databases or container images.",
+        "description": "Administrator only. Cannot set below existing allocations. Disk covers application workspaces only.",
         "security": [
           {
             "AdminBearer": []
@@ -3351,25 +3351,53 @@
                 "type": "object",
                 "properties": {
                   "memory_mb": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 64,
+                    "maximum": 1073741824
                   },
                   "cpu_millis": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 50,
+                    "maximum": 1073741824
                   },
                   "disk_mb": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 128,
+                    "maximum": 1073741824
+                  },
+                  "pids_max": {
+                    "type": "integer",
+                    "minimum": 16,
+                    "maximum": 32768,
+                    "description": "Administrator only. Maximum tasks including threads."
+                  },
+                  "swap_mb": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1073741824,
+                    "description": "Administrator only. Additional swap in MiB, zero disables swap where supported."
+                  },
+                  "memory_high_pct": {
+                    "type": "integer",
+                    "minimum": 50,
+                    "maximum": 99,
+                    "description": "Administrator only. Memory pressure threshold as a percentage of the hard limit."
                   }
                 },
                 "required": [
                   "memory_mb",
                   "cpu_millis",
                   "disk_mb"
-                ]
+                ],
+                "additionalProperties": false
               },
               "example": {
                 "memory_mb": 2048,
                 "cpu_millis": 2000,
-                "disk_mb": 4096
+                "disk_mb": 4096,
+                "pids_max": 1024,
+                "swap_mb": 0,
+                "memory_high_pct": 85
               }
             }
           }
@@ -3383,7 +3411,7 @@
         "tags": [
           "Resources"
         ],
-        "description": "Owned running application. Allocations must fit account budget. Workspace migration/growth briefly stops its app and IDE; disk shrinking is rejected.",
+        "description": "Send one or more fields. Owners may change RAM, CPU and disk within the account budget unless locked by an administrator. Workspace migration or growth briefly stops the app and IDE. Volumes cannot shrink.",
         "security": [
           {
             "AdminBearer": []
@@ -3434,20 +3462,45 @@
                 "type": "object",
                 "properties": {
                   "memory_mb": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 64,
+                    "maximum": 1073741824
                   },
                   "cpu_millis": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 50,
+                    "maximum": 1073741824
                   },
                   "disk_mb": {
-                    "type": "integer"
+                    "type": "integer",
+                    "minimum": 128,
+                    "maximum": 1073741824
+                  },
+                  "pids_max": {
+                    "type": "integer",
+                    "minimum": 16,
+                    "maximum": 32768,
+                    "description": "Administrator only. Maximum tasks including threads."
+                  },
+                  "swap_mb": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1073741824,
+                    "description": "Administrator only. Additional swap in MiB, zero disables swap where supported."
+                  },
+                  "memory_high_pct": {
+                    "type": "integer",
+                    "minimum": 50,
+                    "maximum": 99,
+                    "description": "Administrator only. Memory pressure threshold as a percentage of the hard limit."
+                  },
+                  "limits_locked": {
+                    "type": "boolean",
+                    "description": "Administrator only. Prevents tenant edits to this application allocation."
                   }
                 },
-                "required": [
-                  "memory_mb",
-                  "cpu_millis",
-                  "disk_mb"
-                ]
+                "additionalProperties": false,
+                "minProperties": 1
               },
               "example": {
                 "memory_mb": 512,
@@ -5630,6 +5683,28 @@
           },
           "disk_mb": {
             "type": "integer"
+          },
+          "pids_max": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 32768,
+            "description": "Administrator only. Maximum tasks including threads."
+          },
+          "swap_mb": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1073741824,
+            "description": "Administrator only. Additional swap in MiB, zero disables swap where supported."
+          },
+          "memory_high_pct": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 99,
+            "description": "Administrator only. Memory pressure threshold as a percentage of the hard limit."
+          },
+          "limits_locked": {
+            "type": "boolean",
+            "description": "Administrator only. Prevents tenant edits to this application allocation."
           },
           "version": {
             "type": "string"

@@ -1458,7 +1458,7 @@ Success response schema:
 
 ## GET /api/v5/users/{id}/budget
 
-Read account resource budget. Own account or administrator. Returns budget, allocated, remaining, and per-application enforcement.
+Read account resource budget. Own account or administrator. Returns total, allocated, free, application limits and account isolation status. Check isolation.enforced and swap_supported before relying on limits.
 
 - `id` (path): Opaque path value.
 
@@ -1478,7 +1478,7 @@ Success response schema:
 
 ## POST /api/v5/users/{id}/budget
 
-Set account resource budget. Administrator only. Cannot set below existing allocations. Disk covers application workspaces, not mail, databases or container images.
+Set account resource budget. Administrator only. Cannot set below existing allocations. Disk covers application workspaces only.
 
 - `id` (path): Opaque path value.
 
@@ -1488,7 +1488,10 @@ Request schema: `object` in the OpenAPI contract.
 {
   "memory_mb": 2048,
   "cpu_millis": 2000,
-  "disk_mb": 4096
+  "disk_mb": 4096,
+  "pids_max": 1024,
+  "swap_mb": 0,
+  "memory_high_pct": 85
 }
 ```
 
@@ -1507,7 +1510,7 @@ Success response schema:
 
 ## POST /api/v5/apps/{id}/limits
 
-Allocate application resources. Owned running application. Allocations must fit account budget. Workspace migration/growth briefly stops its app and IDE; disk shrinking is rejected.
+Allocate application resources. Send one or more fields. Owners may change RAM, CPU and disk within the account budget unless locked by an administrator. Workspace migration or growth briefly stops the app and IDE. Volumes cannot shrink.
 
 - `id` (path): Opaque path value.
 
