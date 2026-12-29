@@ -68,10 +68,14 @@ enum Decision {
 fn decide(data: &Value, boot: &str, state: &Observation<'_>, burst: bool) -> Decision {
     let wanted = data["run_on_boot"].as_bool();
     let previous = s(data, "recovery_boot_id");
+    // A crashing container may spend almost all of its time between launches.
+    // Podman stop records a user stop even while cleanup is queuing a restart.
+    if burst && state.unbounded && wanted != Some(false)
+        && matches!(state.status, "running" | "stopped" | "exited")
+    {
+        return Decision::StopLoop;
+    }
     if state.status == "running" {
-        if burst && state.unbounded {
-            return Decision::StopLoop;
-        }
         // Adopt only running legacy containers. Never infer intent from an old exit.
         if wanted.is_none() || (wanted == Some(true) && boot != previous) {
             return Decision::RecordRunning;
@@ -341,6 +345,10 @@ mod tests {
         state.restarts += 5;
         assert!(guard.burst(&state, t + Duration::from_secs(45)));
         assert_eq!(decide(&json!({}), "boot", &state, true), Decision::StopLoop);
+        state.status = "exited";
+        assert_eq!(decide(&json!({}), "boot", &state, true), Decision::StopLoop);
+        assert_eq!(decide(&json!({"run_on_boot":false}), "boot", &state, true), Decision::None);
+        state.status = "running";
         assert!(!guard.burst(&state, t + Duration::from_secs(91)));
         state.id = "other";
         state.restarts += 10;
