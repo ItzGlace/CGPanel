@@ -17,6 +17,17 @@ pub struct Operation {
     pub data: Value,
 }
 
+/// These are the only public allocation fields mirrored from the privileged registry.
+pub const LIMIT_FIELDS: [&str; 7] = [
+    "memory_mb",
+    "cpu_millis",
+    "disk_mb",
+    "pids_max",
+    "swap_mb",
+    "memory_high_pct",
+    "limits_locked",
+];
+
 /// Client-supplied application properties must never become broker-owned service
 /// metadata (OS account names, IDE ports, credentials, or transfer configuration).
 pub fn application_input(value: &Value) -> Value {
@@ -27,9 +38,6 @@ pub fn application_input(value: &Value) -> Value {
         "mode",
         "command",
         "env",
-        "memory_mb",
-        "cpu_millis",
-        "disk_mb",
         "container_port",
     ];
     Value::Object(
@@ -37,7 +45,9 @@ pub fn application_input(value: &Value) -> Value {
             .as_object()
             .into_iter()
             .flat_map(|m| m.iter())
-            .filter(|(key, _)| allowed.contains(&key.as_str()))
+            .filter(|(key, _)| {
+                allowed.contains(&key.as_str()) || LIMIT_FIELDS.contains(&key.as_str())
+            })
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
     )
@@ -48,7 +58,7 @@ mod application_input_tests {
     #[test]
     fn service_metadata_cannot_be_injected() {
         let value = super::application_input(
-            &serde_json::json!({"name":"site","runtime":"php","transfer_user":"root","ide_enabled":true,"ide_port":22,"port":22,"image":"untrusted","memory_mb":128}),
+            &serde_json::json!({"name":"site","runtime":"php","transfer_user":"root","ide_enabled":true,"ide_port":22,"port":22,"image":"untrusted","memory_mb":128,"administrator":true,"limits":{"swap_mb":1000}}),
         );
         assert_eq!(
             value,

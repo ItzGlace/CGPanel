@@ -43,13 +43,90 @@ async fn budget(
         host(&app, &user, "budget_status", &uid, &uid, json!({})).await?,
     ))
 }
+
+#[derive(PartialEq, Eq)]
+pub(super) enum LimitRequest {
+    Create,
+    Account,
+    Application,
+}
+
+/// Only a verified administrator can set isolation policy. Tenants retain their
+/// existing ability to allocate CPU, RAM and disk within an unlocked budget.
+pub(super) fn validate_limits(
+    value: &Value,
+    user: &Identity,
+    scope: LimitRequest,
+) -> Result<(), Error> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| bad("Expected a resource settings object"))?;
+    if fields.contains_key("administrator") {
+        return Err(forbidden());
+    }
+    if scope != LimitRequest::Create
+        && (fields.is_empty()
+            || fields
+                .keys()
+                .any(|key| !cgpanel::LIMIT_FIELDS.contains(&key.as_str())))
+    {
+        return Err(bad("Include only allocation fields"));
+    }
+    if fields.contains_key("limits_locked") {
+        if user.role != "admin" {
+            return Err(forbidden());
+        }
+        if scope == LimitRequest::Account || !value["limits_locked"].is_boolean() {
+            return Err(bad("limits_locked must be a boolean on an application"));
+        }
+    }
+    for (key, min, max, admin_only) in [
+        ("memory_mb", 64, 1_073_741_824, false),
+        ("cpu_millis", 50, 1_073_741_824, false),
+        ("disk_mb", 128, 1_073_741_824, false),
+        ("pids_max", 16, 32_768, true),
+        ("swap_mb", 0, 1_073_741_824, true),
+        ("memory_high_pct", 50, 99, true),
+    ] {
+        if !fields.contains_key(key) {
+            if scope == LimitRequest::Account && !admin_only {
+                return Err(bad(format!("Missing {key}")));
+            }
+            continue;
+        }
+        if admin_only && user.role != "admin" {
+            return Err(forbidden());
+        }
+        if !value[key]
+            .as_u64()
+            .is_some_and(|n| (min..=max).contains(&n))
+        {
+            return Err(bad(format!(
+                "{key} must be a whole number between {min} and {max}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn mirror_limits(data: &mut Value, limits: &Value) {
+    for key in cgpanel::LIMIT_FIELDS {
+        if let Some(value) = limits.get(key) {
+            data[key] = value.clone();
+        }
+    }
+}
+
 async fn set_budget(
     State(app): State<App>,
     Extension(user): Extension<Identity>,
     Path(uid): Path<String>,
-    Json(value): Json<Value>,
+    Json(mut value): Json<Value>,
 ) -> Api<Value> {
     admin_api::require_admin(&user)?;
+    validate_limits(&value, &user, LimitRequest::Account)?;
+    value["administrator"] = json!(true);
+    let _guard = app.writes.lock().await;
     let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM users WHERE id=?")
         .bind(&uid)
         .fetch_optional(&app.db)
@@ -57,7 +134,6 @@ async fn set_budget(
     if exists.is_none() {
         return Err(bad("User not found"));
     }
-    let _guard = app.writes.lock().await;
     accounts::ensure_active(&app, &uid).await?;
     Ok(Json(
         host(&app, &user, "budget_configure", &uid, &uid, value).await?,
@@ -67,30 +143,27 @@ async fn set_limits(
     State(app): State<App>,
     Extension(user): Extension<Identity>,
     Path(rid): Path<String>,
-    Json(value): Json<Value>,
+    Json(mut value): Json<Value>,
 ) -> Api<Value> {
+    let _guard = app.writes.lock().await;
     let mut r = owned(&app, &user, &rid).await?;
     if r.kind != "apps" {
         return Err(bad("Choose an application"));
     }
-    let _guard = app.writes.lock().await;
-    let result = host(
-        &app,
-        &user,
-        "allocation_configure",
-        &r.owner,
-        &rid,
-        value.clone(),
-    )
-    .await?;
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
-        if let Some(entry) = result["applications"]
-            .as_array()
-            .and_then(|a| a.iter().find(|a| a["id"] == rid))
-        {
-            r.data[key] = entry["limits"][key].clone();
-        }
+    validate_limits(&value, &user, LimitRequest::Application)?;
+    if user.role == "admin" {
+        value["administrator"] = json!(true);
+    } else if r.data["limits_locked"] == true {
+        return Err(forbidden());
     }
+    let result = host(&app, &user, "allocation_configure", &r.owner, &rid, value).await?;
+    let limits = result["applications"]
+        .as_array()
+        .and_then(|apps| apps.iter().find(|a| a["id"] == rid))
+        .and_then(|app| app.get("limits"))
+        .filter(|limits| limits.is_object())
+        .ok_or_else(|| bad("Broker did not return allocations. Check the account budget."))?;
+    mirror_limits(&mut r.data, limits);
     sqlx::query("UPDATE resources SET data=? WHERE id=?")
         .bind(r.data.to_string())
         .bind(&rid)
@@ -210,11 +283,11 @@ async fn performance(
     Path(rid): Path<String>,
     Json(v): Json<Value>,
 ) -> Api<Value> {
+    let _guard = app.writes.lock().await;
     let mut r = owned(&app, &user, &rid).await?;
     if r.kind != "apps" {
         return Err(bad("Choose an application"));
     }
-    let _guard = app.writes.lock().await;
     let result = host(&app, &user, "performance_configure", &r.owner, &rid, v).await?;
     r.data["performance"] = result["performance"].clone();
     sqlx::query("UPDATE resources SET data=? WHERE id=?")

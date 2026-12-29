@@ -645,6 +645,7 @@ async fn create_resource(
             if !identifier(&name) || !cgpanel::runtime(text(&v, "runtime")) {
                 return Err(bad("Invalid application name or runtime"));
             }
+            v5::validate_limits(&v, &user, v5::LimitRequest::Create)?;
             if v.get("container_port").is_some()
                 && !v["container_port"]
                     .as_u64()
@@ -735,7 +736,11 @@ async fn create_resource(
     if kind == "apps" {
         v = cgpanel::application_input(&v);
     }
-    let result = host(&app, &user, action, &owner, &rid, v.clone()).await?;
+    let mut request = v.clone();
+    if kind == "apps" && user.role == "admin" {
+        request["administrator"] = json!(true);
+    }
+    let result = host(&app, &user, action, &owner, &rid, request).await?;
     let mut saved = v;
     if let Some(m) = saved.as_object_mut() {
         m.remove("env");
@@ -743,7 +748,9 @@ async fn create_resource(
     }
     if let Some(obj) = result.as_object() {
         for (k, val) in obj {
-            if k != "password" {
+            if kind == "apps" && k == "limits" {
+                v5::mirror_limits(&mut saved, val);
+            } else if k != "password" && k != "administrator" {
                 saved[k] = val.clone();
             }
         }
