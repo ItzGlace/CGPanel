@@ -1,13 +1,46 @@
 use super::*;
-fn budget(reg: &Registry, tenant: &str) -> Value {
-    reg.items
+const RESERVATIONS: [&str; 5] = ["memory_mb", "cpu_millis", "disk_mb", "pids_max", "swap_mb"];
+pub fn budget(reg: &Registry, tenant: &str) -> Value {
+    let mut out = isolation_agent::default_budget();
+    if let Some(item) = reg
+        .items
         .get(tenant)
-        .filter(|i| i.kind == "tenant_limits")
-        .map(|i| i.data.clone())
-        .unwrap_or(json!({"memory_mb":2048,"cpu_millis":2000,"disk_mb":4096}))
+        .filter(|i| i.kind == "tenant_limits" && i.tenant == tenant)
+    {
+        for k in cgpanel::LIMIT_FIELDS {
+            if k != "limits_locked" && item.data[k].as_u64().is_some() {
+                out[k] = item.data[k].clone();
+            }
+        }
+    } else if reg
+        .items
+        .values()
+        .any(|i| i.kind == "apps" && i.tenant == tenant)
+    {
+        // Before v0.8 accounts without an explicit budget inherited these limits.
+        out["memory_mb"] = json!(2048);
+        out["cpu_millis"] = json!(2000);
+    }
+    out
 }
-fn allocation(data: &Value) -> Value {
-    json!({"memory_mb":data["memory_mb"].as_u64().unwrap_or(512),"cpu_millis":data["cpu_millis"].as_u64().unwrap_or(1000),"disk_mb":data["disk_mb"].as_u64().unwrap_or(1024)})
+pub fn allocation(data: &Value) -> Value {
+    json!({"memory_mb":data["memory_mb"].as_u64().unwrap_or(512),"cpu_millis":data["cpu_millis"].as_u64().unwrap_or(1000),"disk_mb":data["disk_mb"].as_u64().unwrap_or(1024),"pids_max":data["pids_max"].as_u64().unwrap_or(128),"swap_mb":data["swap_mb"].as_u64().unwrap_or(0),"memory_high_pct":data["memory_high_pct"].as_u64().unwrap_or(85),"limits_locked":data["limits_locked"]==true})
+}
+
+pub fn authorize(data: &Value, locked: bool) -> Result<()> {
+    if data["administrator"] != true {
+        ensure!(
+            !locked,
+            "Application limits are locked by the administrator"
+        );
+        for key in ["pids_max", "swap_mb", "memory_high_pct", "limits_locked"] {
+            ensure!(
+                data.get(key).is_none(),
+                "Only an administrator can set {key}"
+            );
+        }
+    }
+    Ok(())
 }
 fn volumes(tenant: &str) -> BTreeMap<String, u64> {
     let mut result = BTreeMap::new();
@@ -30,6 +63,8 @@ fn volumes(tenant: &str) -> BTreeMap<String, u64> {
 fn used(reg: &Registry, tenant: &str, exclude: &str) -> Value {
     let mut memory = 0u64;
     let mut cpu = 0u64;
+    let mut pids = 0u64;
+    let mut swap = 0u64;
     let mut disk = 0u64;
     let mut volumes = volumes(tenant);
     volumes.remove(exclude);
@@ -39,22 +74,33 @@ fn used(reg: &Registry, tenant: &str, exclude: &str) -> Value {
         .filter(|(id, i)| i.tenant == tenant && i.kind == "apps" && id.as_str() != exclude)
     {
         let a = allocation(&item.data);
+        pids += a["pids_max"].as_u64().unwrap();
+        swap += a["swap_mb"].as_u64().unwrap();
         memory += a["memory_mb"].as_u64().unwrap();
         cpu += a["cpu_millis"].as_u64().unwrap();
         disk += volumes.remove(id).unwrap_or(a["disk_mb"].as_u64().unwrap());
+        if !s(&item.data, "egress_proxy_id").is_empty() {
+            memory += 192;
+            cpu += 500;
+            pids += 64;
+        }
         if item.data["ide_enabled"] == true {
             memory += 384;
             cpu += 750;
+            pids += 192;
         }
     }
     disk += volumes.values().sum::<u64>();
-    json!({"memory_mb":memory,"cpu_millis":cpu,"disk_mb":disk})
+    json!({"memory_mb":memory,"cpu_millis":cpu,"disk_mb":disk,"pids_max":pids,"swap_mb":swap})
 }
 fn validate(v: &Value) -> Result<()> {
     for (key, min, max) in [
         ("memory_mb", 64, 1073741824),
         ("cpu_millis", 50, 1073741824),
         ("disk_mb", 128, 1073741824),
+        ("pids_max", 16, 32768),
+        ("swap_mb", 0, 1073741824),
+        ("memory_high_pct", 50, 99),
     ] {
         ensure!(
             v[key].as_u64().is_some_and(|n| (min..=max).contains(&n)),
@@ -64,7 +110,14 @@ fn validate(v: &Value) -> Result<()> {
     Ok(())
 }
 pub fn check(reg: &Registry, op: &Operation, extra_ide: bool) -> Result<Value> {
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
+    for key in cgpanel::LIMIT_FIELDS {
+        if key == "limits_locked" {
+            ensure!(
+                op.data.get(key).is_none_or(Value::is_boolean),
+                "Invalid lock flag"
+            );
+            continue;
+        }
         if op.data.get(key).is_some() {
             ensure!(op.data[key].as_u64().is_some(), "Invalid {key} allocation");
         }
@@ -85,15 +138,14 @@ pub fn check(reg: &Registry, op: &Operation, extra_ide: bool) -> Result<Value> {
             .items
             .get(&op.id)
             .is_some_and(|i| i.data["ide_enabled"] == true);
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
-        let extra = if ide {
-            match key {
-                "memory_mb" => 384,
-                "cpu_millis" => 750,
-                _ => 0,
-            }
-        } else {
-            0
+    for key in RESERVATIONS {
+        let ide = u64::from(ide);
+        let gateway = u64::from(!s(&op.data, "egress_proxy_id").is_empty());
+        let extra = match key {
+            "memory_mb" => ide * 384 + gateway * 192,
+            "cpu_millis" => ide * 750 + gateway * 500,
+            "pids_max" => ide * 192 + gateway * 64,
+            _ => 0,
         };
         ensure!(
             usage[key].as_u64().unwrap() + value[key].as_u64().unwrap() + extra
@@ -107,7 +159,7 @@ pub fn status(reg: &Registry, op: &Operation) -> Result<Value> {
     let total = budget(reg, &op.tenant);
     let used = used(reg, &op.tenant, "");
     let mut free = json!({});
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
+    for key in RESERVATIONS {
         free[key] = json!(total[key]
             .as_u64()
             .unwrap()
@@ -116,7 +168,7 @@ pub fn status(reg: &Registry, op: &Operation) -> Result<Value> {
     let volumes = volumes(&op.tenant);
     let storage=disk_capacity().ok().map(|(total,free)|json!({"total_mb":total,"free_mb":free,"reserve_mb":(total/10).max(2048),"pressure":free<(total/10).max(2048)}));
     Ok(
-        json!({"server_storage":storage,"total":total,"allocated":used,"free":free,"applications":reg.items.iter().filter(|(_,i)|i.tenant==op.tenant&&i.kind=="apps").map(|(id,i)|json!({"id":id,"name":i.data["name"],"limits":allocation(&i.data),"disk_enforced":volumes.contains_key(id)})).collect::<Vec<_>>(),"disk_scope":"Workspace volumes, including retained deleted workspaces. Database storage and container images are server-managed separately. Filesystem metadata reduces usable space."}),
+        json!({"isolation":isolation_agent::status(reg,&op.tenant,&total),"server_storage":storage,"total":total,"allocated":used,"free":free,"applications":reg.items.iter().filter(|(_,i)|i.tenant==op.tenant&&i.kind=="apps").map(|(id,i)|json!({"id":id,"name":i.data["name"],"limits":allocation(&i.data),"disk_enforced":volumes.contains_key(id)})).collect::<Vec<_>>(),"disk_scope":"Workspace volumes, including retained deleted workspaces. Database storage and container images are server-managed separately. Filesystem metadata reduces usable space."}),
     )
 }
 fn disk_capacity() -> Result<(u64, u64)> {
@@ -160,25 +212,57 @@ pub fn reserve(reg: &Registry, tenant: &str, requested: u64) -> Result<()> {
     headroom(total, free, promises)
 }
 pub async fn set_budget(reg: &mut Registry, op: &Operation) -> Result<Value> {
-    validate(&op.data)?;
-    if op.data["disk_mb"].as_u64().unwrap()
-        > budget(reg, &op.tenant)["disk_mb"].as_u64().unwrap_or(0)
-    {
-        reserve(reg, &op.tenant, op.data["disk_mb"].as_u64().unwrap())?;
+    ensure!(
+        op.data["administrator"] == true && op.id == op.tenant,
+        "Administrator account budget operation required"
+    );
+    let previous = budget(reg, &op.tenant);
+    let mut requested = previous.clone();
+    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
+        ensure!(op.data.get(key).is_some(), "Missing {key}");
+    }
+    for key in cgpanel::LIMIT_FIELDS {
+        if let Some(value) = op.data.get(key) {
+            ensure!(
+                key != "limits_locked",
+                "Application locks cannot be applied to a budget"
+            );
+            requested[key] = value.clone();
+        }
+    }
+    validate(&requested)?;
+    if requested["disk_mb"].as_u64().unwrap() > previous["disk_mb"].as_u64().unwrap() {
+        reserve(reg, &op.tenant, requested["disk_mb"].as_u64().unwrap())?;
     }
     let used = used(reg, &op.tenant, "");
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
+    for key in RESERVATIONS {
         ensure!(
-            op.data[key].as_u64().unwrap() >= used[key].as_u64().unwrap(),
+            requested[key].as_u64().unwrap() >= used[key].as_u64().unwrap(),
             "Budget cannot be below allocated {key}"
         );
+    }
+    let existing = reg
+        .items
+        .values()
+        .any(|i| i.tenant == op.tenant && matches!(i.kind.as_str(), "apps" | "tenant_limits"));
+    if !existing {
+        isolation_agent::admit(reg, &op.tenant, &requested)?;
+    }
+    tenant(&op.tenant).await?;
+    if let Err(error) = isolation_agent::setup(reg, &op.tenant, &requested).await {
+        if existing {
+            if let Err(rollback) = isolation_agent::restore(reg, &op.tenant, &previous).await {
+                tracing::warn!(error=%rollback,"Check prior account limits");
+            }
+        }
+        return Err(error);
     }
     reg.items.insert(
         op.tenant.clone(),
         Item {
             tenant: op.tenant.clone(),
             kind: "tenant_limits".into(),
-            data: allocation(&op.data),
+            data: requested,
         },
     );
     status(reg, op)
@@ -200,13 +284,15 @@ pub async fn volume(op: &Operation, disk: u64) -> Result<()> {
 }
 pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let mut item = owned(reg, op, "apps")?.clone();
+    authorize(&op.data, item.data["limits_locked"] == true)?;
+    isolation_agent::require_account(reg, &op.tenant)?;
     let mut request = Operation {
         action: op.action.clone(),
         tenant: op.tenant.clone(),
         id: op.id.clone(),
         data: item.data.clone(),
     };
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
+    for key in cgpanel::LIMIT_FIELDS {
         if let Some(value) = op.data.get(key) {
             request.data[key] = value.clone();
         }
@@ -234,39 +320,12 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let disk_change = limits["disk_mb"].as_u64().unwrap() != old_disk
         || !volumes(&op.tenant).contains_key(&op.id);
     if !disk_change {
-        if !running {
-            pod(&op.tenant, args(&["start", &container(&op.id)]), None, 40).await?;
+        if running {
+            change_running(op, &limits, &item.data).await?;
         }
-        let update = pod(
-            &op.tenant,
-            args(&[
-                "update",
-                "--memory",
-                &format!("{}m", limits["memory_mb"]),
-                "--cpus",
-                &format!(
-                    "{:.3}",
-                    limits["cpu_millis"].as_u64().unwrap() as f64 / 1000.0
-                ),
-                &container(&op.id),
-            ]),
-            None,
-            30,
-        )
-        .await;
-        if !running {
-            pod(
-                &op.tenant,
-                args(&["stop", "--time", "15", &container(&op.id)]),
-                None,
-                40,
-            )
-            .await?;
-        }
-        update?;
-        for key in ["memory_mb", "cpu_millis"] {
-            item.data[key] = limits[key].clone();
-        }
+        // Never execute a stopped worker merely to update its limits. Its
+        // persisted policy is reconciled on the next authorized start.
+        copy_limits(&mut item.data, &limits);
         reg.items.insert(op.id.clone(), item);
         return status(reg, op);
     }
@@ -298,50 +357,32 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
         }
         let transfer = s(&item.data, "transfer_user");
         if !transfer.is_empty() {
-            let _ = run("pkill", &["-KILL", "-u", transfer]).await;
+            // Refuse to unmount a busy workspace. A live transfer can be
+            // finished by the user without killing unrelated UID sessions.
+            let active = exec_output("pgrep", args(&["-u", transfer]), None, 10).await?;
+            ensure!(
+                active.status.code() == Some(1),
+                "Close active transfer sessions and retry the volume change"
+            );
         }
         volume(op, limits["disk_mb"].as_u64().unwrap()).await?;
         item.data["disk_mb"] = limits["disk_mb"].clone();
         reg.items.insert(op.id.clone(), item.clone());
-        // crun cannot update the cgroup of a stopped rootless container.
-        pod(&op.tenant, args(&["start", &container(&op.id)]), None, 40).await?;
-        pod(
-            &op.tenant,
-            args(&[
-                "update",
-                "--memory",
-                &format!("{}m", limits["memory_mb"]),
-                "--cpus",
-                &format!(
-                    "{:.3}",
-                    limits["cpu_millis"].as_u64().unwrap() as f64 / 1000.0
-                ),
-                &container(&op.id),
-            ]),
-            None,
-            30,
-        )
-        .await?;
-        for key in ["memory_mb", "cpu_millis"] {
-            item.data[key] = limits[key].clone();
+        if running {
+            pod(&op.tenant, args(&["start", &container(&op.id)]), None, 40).await?;
+            change_running(op, &limits, &item.data).await?;
         }
+        copy_limits(&mut item.data, &limits);
         reg.items.insert(op.id.clone(), item);
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    let app_resume = if running {
+    let app_resume = if running && result.is_err() {
         pod(&op.tenant, args(&["start", &container(&op.id)]), None, 40)
             .await
             .map(|_| ())
     } else {
-        pod(
-            &op.tenant,
-            args(&["stop", "--time", "15", &container(&op.id)]),
-            None,
-            40,
-        )
-        .await
-        .map(|_| ())
+        Ok(())
     };
     let ide_resume = if ide {
         pod(&op.tenant, args(&["start", &ide_name]), None, 40)
@@ -372,9 +413,64 @@ pub async fn configure(reg: &mut Registry, op: &Operation) -> Result<Value> {
     status(reg, op)
 }
 
+pub fn copy_limits(data: &mut Value, limits: &Value) {
+    for key in cgpanel::LIMIT_FIELDS {
+        data[key] = limits[key].clone();
+    }
+}
+
+async fn change_running(op: &Operation, limits: &Value, previous: &Value) -> Result<()> {
+    if let Err(error) = isolation_agent::apply_app(&op.tenant, &op.id, limits).await {
+        if let Err(rollback) = isolation_agent::apply_app(&op.tenant, &op.id, previous).await {
+            tracing::warn!(app_id=%op.id,error=%rollback,"Application resource update rollback failed");
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn policy_is_privileged_and_has_bounded_values() {
+        assert!(authorize(&json!({"pids_max":30}), false).is_err());
+        assert!(authorize(&json!({"limits_locked":false}), true).is_err());
+        assert!(authorize(&json!({"memory_mb":512}), true).is_err());
+        assert!(authorize(&json!({"administrator":true,"limits_locked":false}), true).is_ok());
+        let defaults = allocation(&json!({}));
+        assert!(validate(&defaults).is_ok());
+        for key in ["pids_max", "memory_high_pct", "swap_mb"] {
+            let mut input = defaults.clone();
+            input[key] = json!(-1);
+            assert!(validate(&input).is_err());
+        }
+    }
+    #[test]
+    fn reservations_include_existing_apps_ide_and_exclude_other_accounts() {
+        let mut reg = Registry::default();
+        for t in ["a", "b"] {
+            reg.items.insert(
+                t.into(),
+                Item {
+                    tenant: t.into(),
+                    kind: "apps".into(),
+                    data: json!({"ide_enabled":true,"swap_mb":200}),
+                },
+            );
+        }
+        let u = used(&reg, "a", "");
+        assert_eq!(u["memory_mb"], 896);
+        assert_eq!(u["pids_max"], 320);
+        assert_eq!(u["swap_mb"], 200);
+        assert_eq!(u["cpu_millis"], 1750);
+        reg.items.get_mut("a").unwrap().data["egress_proxy_id"] = json!("gateway");
+        let with_proxy = used(&reg, "a", "");
+        assert_eq!(with_proxy["memory_mb"], 1088);
+        assert_eq!(with_proxy["pids_max"], 384);
+        assert_eq!(with_proxy["cpu_millis"], 2250);
+    }
+
     #[test]
     fn fifty_gib_cannot_be_promised_on_thirty_gib_host() {
         assert!(headroom(30 * 1024, 28 * 1024, 50 * 1024).is_err());

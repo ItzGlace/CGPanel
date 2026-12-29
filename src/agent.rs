@@ -7,10 +7,15 @@ mod database_agent;
 mod deployment_agent;
 mod egress_agent;
 mod integrations_agent;
+mod isolation_agent;
 mod mail_agent;
 mod metrics_agent;
 mod performance_agent;
 mod protection_agent;
+mod recovery_agent;
+#[cfg(test)]
+#[path = "../tests/resource_fixture/mod.rs"]
+mod resource_fixture;
 mod resources_agent;
 mod retirement_agent;
 mod security_agent;
@@ -188,13 +193,32 @@ fn pod_command(t: &str, uid: &str, a: Vec<String>) -> Vec<String> {
 }
 async fn pod(t: &str, a: Vec<String>, input: Option<String>, seconds: u64) -> Result<String> {
     let uid = uid(t).await?;
-    exec("runuser", pod_command(t, &uid, a), input, seconds).await
+    if matches!(
+        a.first().map(String::as_str),
+        Some("pull" | "build" | "load")
+    ) {
+        let verified = isolation_agent::local_uid(t)?;
+        ensure!(uid.parse::<u32>()? == verified, "Tenant identity mismatch");
+        let mut command = args(&[
+            "--quiet",
+            "--scope",
+            &format!("--slice=user-{verified}.slice"),
+            "--property=MemoryMax=768M",
+            "--property=MemoryHigh=640M",
+            "--property=CPUQuota=100%",
+            "--property=TasksMax=128",
+            "--",
+            "runuser",
+        ]);
+        command.extend(pod_command(t, &uid, a));
+        exec("systemd-run", command, input, seconds).await
+    } else {
+        exec("runuser", pod_command(t, &uid, a), input, seconds).await
+    }
 }
 async fn tenant(t: &str) -> Result<()> {
     if run("id", &["-u", &user(t)]).await.is_ok() {
-        run("loginctl", &["enable-linger", &user(t)]).await?;
-        let uid = uid(t).await?;
-        run("systemctl", &["start", &format!("user@{uid}.service")]).await?;
+        isolation_agent::local_uid(t)?;
         return Ok(());
     }
     run(
@@ -210,9 +234,6 @@ async fn tenant(t: &str) -> Result<()> {
     )
     .await?;
     run("chmod", &["0700", &home(t)]).await?;
-    run("loginctl", &["enable-linger", &user(t)]).await?;
-    let uid = uid(t).await?;
-    run("systemctl", &["start", &format!("user@{uid}.service")]).await?;
     tokio::fs::create_dir_all(format!("{}/apps", home(t))).await?;
     run(
         "chown",
@@ -290,6 +311,18 @@ fn starter(runtime: &str) -> (&'static str, &'static str, &'static str) {
         ),
     }
 }
+async fn ensure_tenant(reg: &mut Registry, t: &str) -> Result<()> {
+    let budget = resources_agent::budget(reg, t);
+    isolation_agent::admit(reg, t, &budget)?;
+    tenant(t).await?;
+    isolation_agent::setup(reg, t, &budget).await?;
+    reg.items.entry(t.into()).or_insert(Item {
+        tenant: t.into(),
+        kind: "tenant_limits".into(),
+        data: budget,
+    });
+    Ok(())
+}
 async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let allocation = resources_agent::check(reg, op, false)?;
     ensure!(identifier(s(&op.data, "name")), "Invalid application name");
@@ -309,10 +342,21 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
         "Container port must be 1–65535"
     );
     deployment_agent::set(op, "Preparing the tenant account");
-    tenant(&op.tenant).await?;
+    ensure_tenant(reg, &op.tenant).await?;
     if op.action == "create_app" && !s(&op.data, "version").is_empty() {
         deployment_agent::preparing(op, runtime);
         workspace_agent::prepare(&op.tenant, runtime, s(&op.data, "version")).await?;
+    }
+    if pod(&op.tenant, args(&["image", "exists", &image]), None, 20)
+        .await
+        .is_err()
+    {
+        ensure!(
+            !image.starts_with("localhost/"),
+            "The selected local runtime is missing; rebuild it first"
+        );
+        deployment_agent::set(op, "Pulling the runtime image");
+        pod(&op.tenant, args(&["pull", &image]), None, 600).await?;
     }
     deployment_agent::set(op, "Preparing the workspace");
     let dir = appdir(&op.tenant, &op.id);
@@ -402,22 +446,17 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
     let mut a = args(&[
         "run",
         "-d",
+        "--pull=never",
         "--name",
         &container(&op.id),
         "--restart",
-        if op.action == "runtime_configure" { "no" } else { "unless-stopped" },
+        if op.action == "runtime_configure" { "no" } else { "on-failure:3" },
         "--userns",
         &user_namespace,
         "--user",
         "1000:1000",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
-        "--memory",
-        &format!("{}m",allocation["memory_mb"]),
-        "--cpus",
-        &format!("{:.3}",allocation["cpu_millis"].as_u64().unwrap() as f64/1000.0),
-        "--pids-limit",
-        "128",
         "--network",
         network,
         "--read-only",
@@ -442,6 +481,7 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
         "--log-opt",
         "max-size=10mb",
     ]);
+    a.extend(isolation_agent::app_args(&op.tenant, &allocation, true)?);
     a.extend(args(&["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"]));
     if s(&op.data, "mode") == "web" && proxy_network.is_empty() {
         a.extend(args(&["-p", &format!("127.0.0.1:{port}:{container_port}")]));
@@ -479,8 +519,19 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
     deployment_agent::set(op, "Starting the application container");
     pod(&op.tenant, a, None, 300).await?;
     let mut d = op.data.clone();
-    for key in ["memory_mb", "cpu_millis", "disk_mb"] {
-        d[key] = allocation[key].clone();
+    resources_agent::copy_limits(&mut d, &allocation);
+    recovery_agent::intent(&mut d, true);
+    if let Err(error) = isolation_agent::apply_app(&op.tenant, &op.id, &d).await {
+        // A tenant must never gain an unbounded container on a degraded host.
+        let _ = pod(
+            &op.tenant,
+            args(&["rm", "-f", &container(&op.id)]),
+            None,
+            40,
+        )
+        .await;
+        egress_agent::cleanup(&op.tenant, &op.id).await;
+        return Err(error);
     }
     d["port"] = json!(port);
     d["container_port"] = json!(container_port);
@@ -531,7 +582,7 @@ async fn create_app(reg: &mut Registry, op: &Operation) -> Result<Value> {
     )
     .await;
     Ok(
-        json!({"port":port,"image":image,"state":"created","container_port":container_port,"private_host":reg.items[&op.id].data["private_host"],"private_ip":reg.items[&op.id].data["private_ip"],"workspace":format!("/workspace/{file}")}),
+        json!({"limits":allocation,"port":port,"image":image,"state":"created","container_port":container_port,"private_host":reg.items[&op.id].data["private_host"],"private_ip":reg.items[&op.id].data["private_ip"],"workspace":format!("/workspace/{file}")}),
     )
 }
 async fn create_domain(reg: &mut Registry, op: &Operation) -> Result<Value> {
@@ -925,6 +976,7 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
         "This account is being permanently deleted"
     );
     if op.action == "create_app" {
+        resources_agent::authorize(&op.data, false)?;
         op.data = cgpanel::application_input(&op.data);
     }
     ensure!(
@@ -1049,12 +1101,7 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
         "create_tenant" => {
             tokio::fs::create_dir_all("/var/lib/cgpanel-volumes").await?;
             resources_agent::reserve(reg, &op.tenant, 4096)?;
-            tenant(&op.tenant).await?;
-            reg.items.entry(op.tenant.clone()).or_insert(Item {
-                tenant: op.tenant.clone(),
-                kind: "tenant_limits".into(),
-                data: json!({"memory_mb":2048,"cpu_millis":2000,"disk_mb":4096}),
-            });
+            ensure_tenant(reg, &op.tenant).await?;
             Ok(json!({"user":user(&op.tenant)}))
         }
         "create_app" => create_app(reg, &op).await,
@@ -1127,7 +1174,24 @@ async fn execute(reg: &mut Registry, mut op: Operation) -> Result<Value> {
                 a.extend(args(&["--format", "{{.State.Status}}"]));
             }
             a.push(container(&op.id));
-            Ok(json!({"output":pod(&op.tenant,a,None,40).await?}))
+            let starts = matches!(verb, "start" | "restart");
+            if starts {
+                isolation_agent::require_account(reg, &op.tenant)?;
+            }
+            let output = pod(&op.tenant, a, None, 40).await?;
+            if starts || verb == "stop" {
+                let data = &mut reg.items.get_mut(&op.id).unwrap().data;
+                if starts {
+                    if let Err(error) = isolation_agent::apply_app(&op.tenant, &op.id, data).await {
+                        let _ =
+                            pod(&op.tenant, args(&["stop", &container(&op.id)]), None, 40).await;
+                        recovery_agent::intent(data, false);
+                        return Err(error);
+                    }
+                }
+                recovery_agent::intent(data, starts);
+            }
+            Ok(json!({"output":output}))
         }
         "terminal" => {
             owned(reg, &op, "apps")?;
@@ -1484,7 +1548,18 @@ async fn main() -> Result<()> {
     tracing::info!("Agent restoring mail configuration");
     mail_agent::refresh(&registry).await?;
     let reg = Arc::new(Mutex::new(registry));
-    cron_agent::start(reg.clone());
+    // Keep read-only RPC and health checks available throughout migration.
+    let startup = reg.clone();
+    tokio::spawn(async move {
+        {
+            let state = startup.lock().await;
+            if let Err(error) = isolation_agent::reconcile(&state).await {
+                tracing::warn!(%error,"Review account isolation before deploying");
+            }
+        }
+        recovery_agent::start(startup.clone());
+        cron_agent::start(startup);
+    });
     let socket = std::env::var("CGPANEL_AGENT_SOCKET").unwrap_or("/run/cgpanel/agent.sock".into());
     if Path::new(&socket).exists() {
         tokio::fs::remove_file(&socket).await?;

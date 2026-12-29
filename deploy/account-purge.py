@@ -138,6 +138,11 @@ def detach(p):
             run(*env,'rm','--all','--force',timeout=120)
         elif (home/'.local/share/containers').exists():raise RuntimeError('Cannot inspect the tenant container store; no data was erased')
         run('loginctl','disable-linger',os_name,check=False);run('loginctl','terminate-user',os_name,check=False)
+        # Retire only this tenant's drop-ins before Linux can reuse its UID.
+        for unit in (f'user-{uid}.slice', f'user@{uid}.service'):
+            policy = pathlib.Path('/etc/systemd/system') / (unit + '.d') / '90-cgpanel.conf'
+            if policy.is_file() and not policy.is_symlink() and policy.read_text().startswith(f'# CGPanel tenant {tenant}\n'):
+                policy.unlink()
         run('pkill','-KILL','-u',str(uid),check=False)
     for name in p['transfers']:
         try:entry=pwd.getpwnam(name)
