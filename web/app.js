@@ -3,6 +3,7 @@ import { navIcon } from "/nav-icons.js";
 import { mailPanel } from "/mail.js";
 import { workspaceTools } from "/workspace.js";
 import { features } from "/features.js";
+import { live, runConsole } from "/live.js";
 import { documentation } from "/documentation.js";
 import { icon as glyph } from "/icons.js";
 ("use strict");
@@ -181,6 +182,16 @@ function toast(message) {
   toast.timer = setTimeout(() => (t.hidden = true), 5000);
 }
 function showLogin() {
+  live.stop();
+  ++renderEpoch;
+  routeController?.abort();
+  routeController = null;
+  resources = {};
+  userList = [];
+  csrf = "";
+  $("#dialog").close();
+  $("#dialog-fields").replaceChildren();
+  $("#content").replaceChildren();
   me = null;
   $("#panel").hidden = true;
   $("#login-screen").hidden = false;
@@ -191,6 +202,7 @@ async function boot() {
   try {
     me = await api("/me");
     csrf = me.csrf;
+    live.start(me.id, showLogin);
     $("#username").textContent = me.username;
     $("#avatar").textContent = me.username[0].toUpperCase();
     $("#login-screen").hidden = true;
@@ -267,6 +279,7 @@ async function load(kind) {
 }
 async function render() {
   const epoch = ++renderEpoch;
+  live.reset();
   routeController?.abort();
   routeController = new AbortController();
   current = location.hash.slice(1).split("?")[0] || "home";
@@ -360,13 +373,77 @@ async function servicesPage(){
     });};
   document.querySelectorAll('[data-service]').forEach(b=>b.onclick=()=>edit(b.dataset.service,false));document.querySelectorAll('[data-transfer-rotate]').forEach(b=>b.onclick=()=>edit(b.dataset.transferRotate,true));
 }
-async function programLogs(){
-  const apps=await api('/resources/apps');if(!apps.length){$('#content').textContent='Create an application to view its logs.';return}
-  const saved=sessionStorage.getItem('cg-app');let chosen=apps.find(a=>a.id===saved)?.id||apps[0].id;
-  $('#content').innerHTML='<section class="overflow-hidden rounded-2xl border border-white/70 bg-white/75"><header class="flex flex-wrap items-center gap-4 p-5"><select id="logs-app" class="rounded-lg border border-slate-200 p-2 text-xs">'+apps.map(a=>'<option value="'+a.id+'" '+(a.id===chosen?'selected':'')+'>'+esc(a.name)+' · '+esc(a.data.runtime)+'</option>').join('')+'</select><label class="flex items-center gap-2 text-xs"><input id="logs-live" type="checkbox" checked> Refresh every 3 seconds</label><button id="logs-refresh" class="rounded-lg border border-slate-200 px-3 py-2 text-xs">Refresh</button><span id="logs-state" class="text-xs text-slate-500"></span></header><pre id="program-output" class="h-[560px] overflow-auto whitespace-pre-wrap break-words bg-forest p-6 font-mono text-xs leading-6 text-emerald-50" aria-live="polite"></pre><p class="p-5 text-xs leading-6 text-slate-500">Last 200 lines from your application’s stdout and stderr. Configure your framework to log to stderr/stdout; errors written only to project log files are available in File manager. Secrets printed by your code also appear here.</p></section>';
-  const output=$('#program-output');let active=false;const refresh=async()=>{if(active||current!=='program-logs'||!output.isConnected)return;active=true;const selected=chosen;try{const result=await api('/resource/'+chosen+'/logs','POST',{});if(!output.isConnected||selected!==chosen)return;const pinned=output.scrollHeight-output.scrollTop-output.clientHeight<40;output.textContent=result.output||'No application output yet.';if(pinned)output.scrollTop=output.scrollHeight;$('#logs-state').textContent='Updated '+new Date().toLocaleTimeString()}catch(e){if(output.isConnected)$('#logs-state').textContent=e.message}finally{active=false}};
-  $('#logs-app').onchange=e=>{chosen=e.target.value;sessionStorage.setItem('cg-app',chosen);output.textContent='';refresh()};$('#logs-refresh').onclick=refresh;await refresh();
-  const timer=setInterval(()=>{if(!output.isConnected){clearInterval(timer);return}if($('#logs-live').checked)refresh()},3000);
+async function programLogs() {
+  const apps = await api("/resources/apps");
+  if (!apps.length) {
+    $("#content").textContent = "Create an application to view its logs.";
+    return;
+  }
+  const saved = sessionStorage.getItem("cg-app");
+  let chosen = apps.find(a => a.id === saved)?.id || apps[0].id;
+  $("#content").innerHTML = `
+    <section class="card overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <header class="flex flex-wrap items-center gap-4 p-5">
+        <select id="logs-app" aria-label="Application" class="max-w-full rounded-lg border border-slate-200 p-2 text-xs">
+          ${apps.map(a => `<option value="${esc(a.id)}" ${a.id === chosen ? "selected" : ""}>${esc(a.name)} · ${esc(a.data.runtime)}</option>`).join("")}
+        </select>
+        <label class="flex items-center gap-2 text-xs"><input id="logs-live" type="checkbox" checked> Follow logs</label>
+        <button id="logs-refresh" class="rounded-lg border border-slate-200 px-3 py-2 text-xs">Refresh</button>
+        <span id="logs-state" class="text-xs text-slate-500" role="status">Connecting…</span>
+      </header>
+      <pre id="program-output" tabindex="0" aria-label="Application output" class="h-[min(56vh,560px)] overflow-auto whitespace-pre-wrap break-words bg-forest p-6 font-mono text-xs leading-6 text-emerald-50"></pre>
+      <p class="p-5 text-xs leading-6 text-slate-500">Recent stdout and stderr, up to 200 lines. Open project log files in File manager. Output may contain secrets.</p>
+    </section>`;
+  const output = $("#program-output"), state = $("#logs-state");
+  const follow = $("#logs-live"), button = $("#logs-refresh");
+  let unsubscribe, sequence = 0;
+  function show(data, sampledAt) {
+    if (!output.isConnected) return;
+    const pinned = output.scrollHeight - output.scrollTop - output.clientHeight < 40;
+    const text = data.output || "No application output yet.";
+    if (output.textContent !== text) {
+      output.textContent = text;
+      if (pinned) output.scrollTop = output.scrollHeight;
+    }
+    state.textContent = "Updated " + new Date(sampledAt ? sampledAt * 1000 : Date.now()).toLocaleTimeString();
+  }
+  async function refresh() {
+    const request = ++sequence;
+    button.disabled = true;
+    try {
+      const result = await api("/resource/" + chosen + "/logs", "POST", {});
+      if (request === sequence) show(result);
+    } catch (error) {
+      if (request === sequence) state.textContent = error.message;
+    } finally {
+      if (request === sequence) button.disabled = false;
+    }
+  }
+  function subscribe() {
+    ++sequence;
+    unsubscribe?.();
+    button.disabled = false;
+    if (!follow.checked) {
+      state.textContent = "Paused";
+      return;
+    }
+    state.textContent = "Connecting…";
+    unsubscribe = live.subscribe("logs", (data, sampledAt) => {
+      ++sequence;
+      button.disabled = false;
+      show(data, sampledAt);
+    }, {appId: chosen, onError: message => state.textContent = message});
+  }
+  $("#logs-app").onchange = e => {
+    chosen = e.target.value;
+    sessionStorage.setItem("cg-app", chosen);
+    output.textContent = "";
+    subscribe();
+    if (!follow.checked) refresh();
+  };
+  follow.onchange = subscribe;
+  button.onclick = refresh;
+  subscribe();
 }
 async function protectionPage(){
   const domains=await api('/resources/domains');
@@ -1010,10 +1087,17 @@ async function workspace(mode) {
     field.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();const next=suggestion();if(next)field.value=next+' ';hint.textContent=''}
       if(e.ctrlKey&&e.key.toLowerCase()==='l'){e.preventDefault();$('#terminal-output').textContent=''}
       if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();historyAt=Math.max(0,Math.min(history.length,historyAt+(e.key==='ArrowUp'?-1:1)));field.value=history[historyAt]||'';hint.textContent=''}
-      if(e.key==='Enter'&&field.value.trim()){history.push(field.value);historyAt=history.length;hint.textContent=''}
+      if(e.key==='Enter'&&field.value.trim()){history.push(field.value);if(history.length>100)history.shift();historyAt=history.length;hint.textContent=''}
     });
     const complete=async()=>{const chosen=picker.value;try{const result=await api(`/resource/${chosen}/terminal`,'POST',{command:'for d in /usr/local/bin /usr/bin /bin /workspace/.local/bin /workspace/.cargo/bin; do for f in "$d"/*; do [ -f "$f" ] && [ -x "$f" ] && printf "%s\\n" "${f##*/}"; done; done | head -2000'});if(picker.value===chosen)commands=[...new Set(['cd','clear','echo','export','pwd',...result.output.split(/\r?\n/).filter(x=>/^[a-zA-Z0-9_.+-]+$/.test(x))])].sort()}catch{}};
-    picker.addEventListener('change',()=>{commands=['cd','clear','echo','pwd'];complete()});complete();
+    picker.addEventListener("change", () => {
+      commands = ["cd","clear","echo","pwd"];
+      history = [];
+      historyAt = 0;
+      field.value = hint.textContent = $("#terminal-output").textContent = "";
+      complete();
+    });
+    complete();
   }
   if (mode === "terminal")
     $("#command-form").onsubmit = async (e) => {
@@ -1026,29 +1110,29 @@ async function workspace(mode) {
       const out = $("#terminal-output");
       out.textContent += "\n❯ " + command + "\n";
       $("#command").value = "";
-      try {
-        const response=await fetch(`/api/v5/apps/${picker.value}/console`,{
-          method:'POST',credentials:'same-origin',signal:routeController.signal,
-          headers:{'Content-Type':'application/json','x-csrf-token':csrf},body:JSON.stringify({command})
-        });
-        if(!response.ok)throw new Error((await response.json()).error||'Command failed');
-        const reader=response.body.getReader(),decoder=new TextDecoder(),outputDecoder={stdout:new TextDecoder(),stderr:new TextDecoder()};let buffer='';
-        while(true){const {value,done}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});
-          let at;while((at=buffer.indexOf('\n'))>=0){const event=JSON.parse(buffer.slice(0,at));buffer=buffer.slice(at+1);
-            if(event.type==='stdout'||event.type==='stderr')out.textContent+=outputDecoder[event.type].decode(Uint8Array.from(atob(event.data),c=>c.charCodeAt(0)),{stream:true});
-            else if(event.type==='exit')out.textContent+='\n[exit '+event.code+']\n';
-            else if(event.type==='error')out.textContent+='\n'+event.message+'\n';
-            out.scrollTop=out.scrollHeight;
-          }
+      picker.disabled = true;
+      const signal = routeController.signal;
+      let length = out.textContent.length;
+      const print = text => {
+        if (!out.isConnected || !text) return;
+        // Keep at most one command's worth of output in the UI.
+        out.append(document.createTextNode(text));
+        length += text.length;
+        if (length > 2097152) {
+          out.textContent = "[Earlier output trimmed]\n" + out.textContent.slice(-1572864);
+          length = out.textContent.length;
         }
-        out.textContent+=outputDecoder.stdout.decode()+outputDecoder.stderr.decode();
-      } catch (e) {
-        out.textContent += e.message;
+        out.scrollTop = out.scrollHeight;
+      };
+      try {
+        await runConsole(picker.value, csrf, command, signal, print);
+      } catch (error) {
+        if (!signal.aborted) print("\n" + error.message + "\n");
       } finally {
         pending = false;
+        picker.disabled = false;
         $("button", e.target).disabled = false;
-        out.scrollTop = out.scrollHeight;
-        $("#command")?.focus();
+        if (!signal.aborted) $("#command")?.focus();
       }
     };
   else {

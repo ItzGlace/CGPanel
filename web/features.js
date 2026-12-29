@@ -1,3 +1,5 @@
+import { live } from "/live.js";
+
 export function features(ctx) {
   const {
     api,
@@ -801,38 +803,147 @@ export function features(ctx) {
         }),
     );
   }
-  async function jobPage() {
-    jobs = await api("/v2/jobs");
-    panel().innerHTML =
-      toolbar(
-        `<span class="text-xs text-slate-500">Recent background operations</span>`,
-        button("Refresh", "refresh"),
-      ) +
-      card(
-        "Jobs",
-        jobs.length
+  const jobTitle = (j) => ({
+    deployment: "Deploy application",
+    runtime: "Switch runtime",
+    ide: "Configure Workspace IDE",
+    egress: "Apply outgoing proxy",
+  })[j.kind] || j.kind.replaceAll("_", " ");
+  // Operations with irreversible effects require review before resubmission.
+  const reviewPages = {
+    account_delete: "users",
+    restore_full: "backup-center",
+    tls: "certificates",
+    panel_tls: "certificates",
+    egress: "egress",
+    runtime: "runtimes",
+    ide: "ide",
+    deployment: "apps",
+  };
+  function jobAction(j) {
+    if (!["failed", "interrupted"].includes(j.status)) return "";
+    const page = reviewPages[j.kind];
+    return page
+      ? `<a href="#${page}" class="text-xs font-medium text-emerald-700 underline">Review</a>`
+      : button("Retry", "job-retry", j.id);
+  }
+  function duration(j, now) {
+    const start = j.started ?? j.created;
+    const end = j.finished ?? now;
+    if (!start || !end) return "—";
+    const seconds = Math.max(0, end - start);
+    return (j.started ? "" : "Waiting ") +
+      (seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`);
+  }
+  function outcome(j) {
+    if (j.status === "queued") return "Waiting for a worker";
+    if (j.status === "running") return j.stage || "In progress";
+    return j.error || (j.status === "succeeded" ? "Completed" : "Review details");
+  }
+  function jobDetails(j) {
+    let content;
+    if (j.kind === "seo" && j.result?.checks)
+      content =
+        (j.result.discovery
           ? table(
-              ["Job", "Status", "Started", "Result", "Actions"],
-              jobs.map((j) =>
-                row([
-                  esc(j.kind.replaceAll("_", " ")),
-                  badge(j.status),
-                  date(j.started || j.created),
-                  esc(
-                    j.error ||
-                      (j.status === "succeeded"
-                        ? "Completed"
-                        : "Waiting for completion"),
-                  ),
-                  button("Details", "job-details", j.id) +
-                    (["failed", "interrupted"].includes(j.status)
-                      ? j.kind==="account_delete"?' <a href="#users" class="text-xs text-emerald-700 underline">Review deletion in Users</a>':" " + button("Retry", "job-retry", j.id)
-                      : ""),
-                ]),
+              ["Discovery", "HTTP status"],
+              j.result.discovery.map((d) =>
+                row([esc(d.path), esc(d.status || "Unavailable")]),
               ),
             )
-          : empty("Background operations will appear here."),
-      );
+          : "") +
+        table(
+          ["Check", "Finding"],
+          j.result.checks.map((c) =>
+            row([`${c.ok ? "✓" : "•"} ${esc(c.name)}`, esc(c.detail)]),
+          ),
+        ) +
+        `<p class="mt-4 text-xs text-slate-500">${esc(j.result.note)} Response: ${esc(j.result.response_ms)} ms.</p>`;
+    else
+      content = `<pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-50 p-4 text-xs leading-6">${esc(j.error || JSON.stringify(j.result, null, 2))}</pre>`;
+    return `<div data-job-detail="${esc(j.id)}">
+      <p class="mb-3 flex flex-wrap items-center gap-3">${badge(j.status)}
+        <span data-job-stage="${esc(j.id)}" class="text-sm">${esc(j.error ? "Review details" : outcome(j))}</span></p>
+      <dl class="mb-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
+        <dt>Target</dt><dd class="break-all">${esc(j.target || "—")}</dd>
+        <dt>Queued</dt><dd>${date(j.created)}</dd>
+        <dt>Started</dt><dd>${date(j.started)}</dd>
+        <dt>Finished</dt><dd>${date(j.finished)}</dd>
+      </dl>${content}</div>`;
+  }
+  const listStage = (id) => [...document.querySelectorAll("#job-list [data-job-stage]")]
+    .find((el) => el.dataset.jobStage === id);
+  let stopJobs, refreshing;
+  async function jobPage() {
+    if (getCurrent() !== "jobs") return;
+    stopJobs?.();
+    panel().innerHTML = toolbar(
+      '<span id="job-status" role="status" class="text-xs text-slate-500">Loading jobs…</span>',
+      button("Refresh", "refresh"),
+    ) + '<div id="job-list"></div>';
+    const list = $("#job-list"), status = $("#job-status");
+    const active = () => list.isConnected && getCurrent() === "jobs";
+    let sampledAt, latest = [], signature, summary;
+    const states = (rows) => rows.map((j) => j.id + ":" + j.status).sort().join(",");
+    function progress() {
+      const running = new Map(latest.filter((j) => !j.finished).map((j) => [j.id, j]));
+      for (const el of document.querySelectorAll("[data-job-elapsed],[data-job-stage]")) {
+        const j = running.get(el.dataset.jobElapsed || el.dataset.jobStage);
+        if (j) el.textContent = el.dataset.jobElapsed ? duration(j, sampledAt) : outcome(j);
+      }
+    }
+    async function refresh() {
+      if (!active() || refreshing === list) return;
+      refreshing = list;
+      try {
+        const rows = await api("/v2/jobs");
+        if (!active()) return;
+        jobs = rows;
+        signature = states(rows);
+        const focus = list.contains(document.activeElement) ? document.activeElement.dataset : null;
+        list.innerHTML = card("Recent jobs", jobs.length
+          ? table(["Operation", "Status", "Started", "Elapsed", "Result", "Actions"],
+              jobs.map((j) => row([
+                `<strong>${esc(jobTitle(j))}</strong><small class="mt-1 block text-slate-500">${esc(j.result?.name || j.target?.slice(0, 12))}</small>`,
+                badge(j.status),
+                date(j.started),
+                `<span class="whitespace-nowrap tabular-nums" data-job-elapsed="${esc(j.id)}">${duration(j, sampledAt)}</span>`,
+                `<span class="line-clamp-2 min-w-36 break-words" data-job-stage="${esc(j.id)}">${esc(outcome(j))}</span>`,
+                `<div class="flex items-center gap-2">${button("Details", "job-details", j.id)}${jobAction(j)}</div>`,
+              ])))
+          : empty("Deploy an application or start a backup to track it here."));
+        if (focus?.id) {
+          [...list.querySelectorAll("[data-id]")].find((el) =>
+            el.dataset.id === focus.id && el.dataset.v2 === focus.v2)?.focus({preventScroll:true});
+        }
+        const open = $("#dialog[open] [data-job-detail]");
+        const detail = open && jobs.find((j) => j.id === open.dataset.jobDetail);
+        if (detail) open.outerHTML = jobDetails(detail);
+        summary = status.textContent = jobs.filter((j) => j.status === "running").length + " running · " +
+          jobs.filter((j) => j.status === "queued").length + " queued";
+        progress();
+      } catch (error) {
+        if (active()) status.textContent = error.message + " Select Refresh to retry.";
+      } finally {
+        if (refreshing === list) refreshing = null;
+      }
+    }
+    await refresh();
+    if (!active()) return;
+    // Snapshots contain only state and current stages. Fetch the larger result
+    // payloads once per state change. Clock ticks never rebuild the table.
+    stopJobs = live.subscribe("jobs", (rows, now) => {
+      if (!active()) return;
+      latest = rows;
+      sampledAt = now;
+      if (signature !== states(rows)) refresh();
+      else {
+        status.textContent = summary;
+        progress();
+      }
+    }, {onError: (message) => {
+      if (active()) status.textContent = message;
+    }});
   }
   async function render(page) {
     if (page === "monitoring") await monitoring();
@@ -983,40 +1094,24 @@ export function features(ctx) {
         );
       if (action === "egress") await egressForm(id);
       if (action === "job-retry") {
-        await api("/v2/jobs/" + id + "/retry", "POST", {});
-        await jobPage();
+        if (b.disabled) return;
+        b.disabled = true;
+        try {
+          await api("/v2/jobs/" + id + "/retry", "POST", {});
+          await jobPage();
+        } finally {
+          b.disabled = false;
+        }
       }
       if (action === "job-details") {
         const j = jobs.find((j) => j.id === id);
-        let content;
-        if (j.kind === "seo" && j.result.checks)
-          content =
-            (j.result.discovery
-              ? table(
-                  ["Discovery", "HTTP status"],
-                  j.result.discovery.map((d) =>
-                    row([esc(d.path), d.status || "Unavailable"]),
-                  ),
-                )
-              : "") +
-            table(
-              ["Check", "Finding"],
-              j.result.checks.map((c) =>
-                row([`${c.ok ? "✓" : "•"} ${esc(c.name)}`, esc(c.detail)]),
-              ),
-            ) +
-            `<p class="mt-4 text-xs text-slate-500">${esc(j.result.note)} Response: ${j.result.response_ms} ms.</p>`;
-        else
-          content = `<pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg bg-slate-50 p-4 text-xs leading-6">${esc(j.error || JSON.stringify(j.result, null, 2))}</pre>`;
-        modal("Job · " + j.kind.replaceAll("_", " "), content, "", null);
+        modal("Job · " + jobTitle(j), jobDetails(j), "", null);
+        const stage = listStage(id);
+        if (stage) $("#dialog [data-job-stage]").textContent = stage.textContent;
       }
     } catch (error) {
       toast(error.message);
     }
   });
-  setInterval(() => {
-    if (getCurrent() === "jobs" && !$("#dialog").open)
-      jobPage().catch(() => {});
-  }, 10000);
   return { render, tlsForm };
 }
