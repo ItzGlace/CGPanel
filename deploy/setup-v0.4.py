@@ -29,14 +29,17 @@ if 'ide_ports' not in text:
     subprocess.run(['nft','add','set','inet','cgpanel','ide_ports','{','type','inet_service',';','}'],check=True)
     subprocess.run(['nft','add','rule','inet','cgpanel','input','tcp','dport','@ide_ports','ct','state','new','limit','rate','50/second','burst','100','packets','accept'],check=True)
 for unit,mode in [('cgpanel-update-check','--check'),('cgpanel-update','--apply'),('cgpanel-auto-update','--auto')]:
+    # systemd rejects RestartForceExitStatus on oneshot services. The scheduled
+    # updater runs in the foreground, so track its process and cap its runtime.
+    service_type = 'exec' if mode == '--auto' else 'oneshot'
     limits = 'StartLimitIntervalSec=1h\nStartLimitBurst=3\n' if mode == '--auto' else ''
-    retry = 'RestartForceExitStatus=75\nRestartSec=15min\n' if mode == '--auto' else ''
+    retry = 'RuntimeMaxSec=2h\nRestartForceExitStatus=75\nRestartSec=15min\n' if mode == '--auto' else ''
     pathlib.Path('/etc/systemd/system/'+unit+'.service').write_text(f'''[Unit]
 Description=CGPanel stable release updater ({mode})
 After=network-online.target
 Wants=network-online.target
 {limits}[Service]
-Type=oneshot
+Type={service_type}
 ExecStart=/usr/bin/python3 /usr/local/lib/cgpanel/updater.py {mode}
 TimeoutStartSec=2h
 TimeoutStopSec=10min

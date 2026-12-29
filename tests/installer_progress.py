@@ -18,6 +18,51 @@ classes = ast.Module(body=[
 
 
 class Tests(unittest.TestCase):
+    def test_retry_is_only_used_with_a_compatible_service_type(self):
+        setup = source.with_name("setup-v0.4.py")
+        unit_loop, = [n for n in ast.parse(setup.read_text()).body
+                      if isinstance(n, ast.For) and "cgpanel-auto-update" in ast.unparse(n.iter)]
+        generated = {}
+
+        def write(path, data):
+            generated[path.name] = data
+
+        with patch.object(pathlib.Path, 'write_text', write):
+            exec(compile(ast.Module(body=[unit_loop], type_ignores=[]), str(setup), 'exec'),
+                 dict(pathlib=pathlib))
+        self.assertEqual(len(generated), 3)
+        for name, data in generated.items():
+            if name == 'cgpanel-auto-update.service':
+                for directive in ('Type=exec', 'RuntimeMaxSec=2h', 'RestartForceExitStatus=75',
+                                  'RestartSec=15min', 'StartLimitBurst=3'):
+                    self.assertIn(directive, data.splitlines())
+            else:
+                self.assertIn('Type=oneshot', data.splitlines())
+                self.assertNotIn('RestartForceExitStatus', data)
+
+    def test_startup_grace_is_bounded_and_still_requires_health(self):
+        tree = ast.parse(source.read_text())
+        nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.While, ast.Assign))
+                 and 'readiness_deadline' in ast.unparse(n)]
+        program = compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec')
+        for ready_at in (65, 999):
+            now = [0]
+
+            def probe(version):
+                if now[0] < ready_at:
+                    raise RuntimeError('waiting for agent')
+
+            with patch('time.monotonic', lambda: now[0]), patch('time.sleep', lambda s: now.__setitem__(0, now[0]+s)):
+                scope = dict(time=time, probe_health=probe, version='test', last_error=None,
+                             InstallInterrupted=KeyboardInterrupt, record=lambda _: None)
+                if ready_at == 65:
+                    exec(program, scope)
+                    self.assertEqual(now[0], 65)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'health check'):
+                        exec(program, scope)
+                    self.assertEqual(now[0], 180)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

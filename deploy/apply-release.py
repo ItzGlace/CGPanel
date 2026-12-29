@@ -307,7 +307,10 @@ try:
     record('Starting installed services and checking health\n')
     run('systemctl','start','cgpanel-agent','cgpanel')
     last_error=None
-    for attempt in range(40):
+    # Hosts with many domains can take over a minute to restore DNS, Nginx
+    # routes, IDEs and mail before the broker creates its Unix socket.
+    readiness_deadline = time.monotonic() + 180
+    while time.monotonic() < readiness_deadline:
         try:
             probe_health(version)
             break

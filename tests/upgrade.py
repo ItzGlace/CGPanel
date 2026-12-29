@@ -140,7 +140,8 @@ try:
   assert competing.returncode!=0 and 'Another release installer is still running' in competing.stderr
   assert process.poll() is None,'Competing installer interrupted the active installation'
   process.send_signal(signal.SIGINT)
- code=process.wait(timeout=100);legacy_check.close()
+ # The deliberately unresponsive broker exercises the full readiness deadline.
+ code=process.wait(timeout=260 if scenario=='health-failure' else 100);legacy_check.close()
  for _ in range(100):
   try:
    current=health()
