@@ -392,11 +392,44 @@ fn soft_limit(path: &Path, limits: &Value) -> Result<()> {
 
 pub fn refresh_high(tenant: &str, data: &Value, pid: u32, id: &str) -> Result<()> {
     let path = app_path(tenant, pid, id)?;
-    soft_limit(&path, &resources_agent::allocation(data))
+    repair_scope(&path, &resources_agent::allocation(data))
 }
 
-// Podman 4.9 can update hard limits but lacks update --cgroup-conf. Reassert
-// memory.high after starts, including autonomous restarts of pre-upgrade apps.
+// Podman 4.9 updates the running OCI instance. A spontaneous restart can
+// restore the old spec, including old CPU, swap, memory and task limits.
+// Repair only the inspected container's verified scope, never its ancestors.
+fn repair_scope(path: &Path, limits: &Value) -> Result<()> {
+    if soft_limit(path, limits).is_ok() {
+        return Ok(());
+    }
+    safe_to_lower(path, limits)?;
+    let cpu = limits["cpu_millis"].as_u64().context("Missing CPU limit")?;
+    let memory = limits["memory_mb"]
+        .as_u64()
+        .context("Missing memory limit")?;
+    let swap = limits["swap_mb"].as_u64().unwrap_or(0);
+    let tasks = limits["pids_max"].as_u64().context("Missing task limit")?;
+    for (key, value) in [
+        ("memory.max", memory * MIB),
+        ("memory.swap.max", swap * MIB),
+        ("pids.max", tasks),
+    ] {
+        if key == "memory.swap.max" && !path.join(key).exists() && swap == 0 {
+            continue;
+        }
+        if read_n(path, key) != Some(value) {
+            std::fs::write(path.join(key), value.to_string())
+                .with_context(|| format!("Cannot restore {key}"))?;
+        }
+    }
+    if !cpu_ok(&std::fs::read_to_string(path.join("cpu.max"))?, cpu) {
+        std::fs::write(path.join("cpu.max"), format!("{} 100000", cpu * 100))
+            .context("Cannot restore CPU quota")?;
+    }
+    verify(path, limits)
+}
+
+// Reapply the persisted policy immediately on each broker-managed start.
 pub async fn apply_app(tenant: &str, id: &str, data: &Value) -> Result<()> {
     let limits = resources_agent::allocation(data);
     let name = container(id);
@@ -465,6 +498,34 @@ pub async fn reconcile(reg: &Registry) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restores_old_oci_settings_but_refuses_unsafe_memory_reduction() -> Result<()> {
+        let path =
+            std::env::temp_dir().join(format!("cgpanel-test-{}.scope", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        let limits = resources_agent::allocation(&json!({"memory_mb":128,"cpu_millis":500}));
+        for key in [
+            "memory.max",
+            "memory.high",
+            "memory.swap.max",
+            "pids.max",
+            "cpu.max",
+        ] {
+            std::fs::write(path.join(key), "max")?;
+        }
+        std::fs::write(path.join("memory.current"), (200 * MIB).to_string())?;
+        assert!(repair_scope(&path, &limits).is_err());
+        assert_eq!(std::fs::read_to_string(path.join("memory.max"))?, "max");
+        std::fs::write(path.join("memory.current"), "0")?;
+        repair_scope(&path, &limits)?;
+        assert_eq!(read_n(&path, "memory.max"), Some(128 * MIB));
+        assert_eq!(read_n(&path, "memory.high"), Some(108 * MIB));
+        assert_eq!(read_n(&path, "pids.max"), Some(128));
+        assert_eq!(read_n(&path, "memory.swap.max"), Some(0));
+        assert!(cpu_ok(&std::fs::read_to_string(path.join("cpu.max"))?, 500));
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
     #[test]
     fn never_claim_host_reserve() {
         assert_eq!(capacity(8192, None).unwrap(), (6144, 2048));

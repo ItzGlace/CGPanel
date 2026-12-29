@@ -23,7 +23,9 @@ The broker includes a running IDE's 384 MiB, 750 millicores and 192 tasks in res
 
 ## What happens on an upgrade
 
-The broker restores policies from its root-owned registry and writes marked drop-ins under `/etc/systemd/system/user-UID.slice.d/` and `user@UID.service.d/`. Account deletion removes only that tenant's marked files. Existing applications use the saved allocation or the default above for missing fields. The broker reconciles running containers and leaves stopped applications stopped. Stopped application changes take effect on the next authorized start. Podman 4.9 cannot persist a live change to `memory.high` in its update command, so the broker also checks and restores this threshold after restarts.
+The broker restores policies from its root-owned registry and writes marked drop-ins under `/etc/systemd/system/user-UID.slice.d/` and `user@UID.service.d/`. Account deletion removes only that tenant's marked files. Existing applications use the saved allocation or the default above for missing fields. The broker reconciles running containers and leaves stopped applications stopped. Stopped application changes take effect on the next authorized start.
+
+Podman 4.9 can revert live changes when it restarts a container. The broker checks all limits on managed starts and repairs drift on its next observation of a Podman-initiated restart. During this interval the original container limits and the persistent account ceiling apply. Monitor the account and application enforcement indicators, especially after reducing a limit.
 
 When old budgets exceed usable memory, reconciliation computes proportional effective account limits. A proposed limit below live usage is refused to avoid a forced OOM. Review the warning, reduce demand, lower allocations and budgets, then restart the broker during maintenance. Until verification succeeds, treat the workload as **unprotected**. Administrative and recovery APIs remain available even when a host lacks required controllers. New deployments and explicit starts require verified account limits.
 
