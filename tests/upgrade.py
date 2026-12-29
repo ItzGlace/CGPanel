@@ -84,6 +84,16 @@ if scenario in ('space-failure','snapshot-failure'):
   fixture="import tarfile,pathlib\n_fixture_tar_open=tarfile.open\ndef _fixture_open(name,mode='r',*args,**kw):\n if mode=='w':\n  pathlib.Path(name).write_bytes(b'partial snapshot');raise OSError(28,'FIXTURE_SNAPSHOT_NO_SPACE')\n return _fixture_tar_open(name,mode,*args,**kw)\ntarfile.open=_fixture_open\n"
  installer.write_text(fixture+installer.read_text())
 if scenario=='setup-failure':
+ managed = pathlib.Path('/etc/systemd/system/user-56789.slice.d/90-cgpanel.conf')
+ created = pathlib.Path('/etc/systemd/system/user@56789.service.d/90-cgpanel.conf')
+ unrelated = managed.with_name('10-local.conf')
+ for path in [managed, created]:path.parent.mkdir(exist_ok=True)
+ marker = '# CGPanel tenant ' + 'a' * 32 + '\n'
+ managed.write_text(marker + 'old')
+ unrelated.write_text('keep')
+ with (payload/'deploy/setup-v0.4.py').open('a') as file:
+  for path in [managed, created]:
+   file.write(f"\npathlib.Path({str(path)!r}).write_text({(marker + 'new')!r})\n")
  with (payload/'deploy/setup-v0.4.py').open('a') as file:file.write("\nraise RuntimeError('FIXTURE_CONFIGURATION_FAILURE')\n")
 if scenario=='interrupted':
  with (payload/'deploy/setup-v0.4.py').open('a') as file:file.write("\nimport os,time\nfrom pathlib import Path\nPath('/tmp/cgpanel-upgrade-fixture/configuring.pid').write_text(str(os.getpid()))\ntime.sleep(60)\n")
@@ -152,6 +162,9 @@ try:
   assert {name:hashlib.sha256((pathlib.Path('/usr/local/bin')/name).read_bytes()).hexdigest() for name in old_hashes}==old_hashes
   assert ('Not enough free disk space' if scenario=='space-failure' else 'FIXTURE_SNAPSHOT_NO_SPACE' if scenario=='snapshot-failure' else 'FIXTURE_REPOSITORY_NOT_SIGNED' if scenario=='prepare-failure' else 'empty reply' if scenario=='health-failure' else 'SIGINT' if scenario=='interrupted' else 'SIGTERM' if scenario=='cancel-preflight' else 'FIXTURE_CONFIGURATION_FAILURE') in transcript.read_text()
   if scenario in ('prepare-failure','cancel-preflight','space-failure'):assert not list(pathlib.Path('/var/backups').glob('cgpanel-*'))
+  if scenario=='setup-failure':
+   assert managed.read_text() == marker + 'old' and not created.exists()
+   assert unrelated.read_text() == 'keep'
   if scenario=='snapshot-failure':assert not list(pathlib.Path('/var/backups').glob('cgpanel-*/host-config.tar')),'Partial snapshot was retained'
   if scenario=='interrupted':
    pid=(ROOT/'configuring.pid').read_text();status=pathlib.Path('/proc')/pid/'stat'
