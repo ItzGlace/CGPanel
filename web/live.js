@@ -161,6 +161,7 @@ class Feed {
   subscribe(topic, callback, { appId, onError } = {}) {
     const item = { topic, callback, appId, onError };
     this.listeners.add(item);
+    if (this.status === "offline") onError?.(states.offline[1]);
     this.change();
     return () => {
       if (this.listeners.delete(item)) this.change();
@@ -179,7 +180,11 @@ class Feed {
     clearTimeout(this.update);
     this.update = setTimeout(() => {
       if (this.socket?.readyState === 1) this.sendSubscription();
-      if (this.status !== "live" && this.polling) {
+      if (
+        this.status !== "live" &&
+        this.polling &&
+        this.pollKey !== JSON.stringify(this.subscription())
+      ) {
         this.stopPoll();
         this.poll();
       }
@@ -253,12 +258,13 @@ class Feed {
     if (frame.errors?.alerts) this.ui.error?.(frame.errors.alerts);
     else if (frame.alerts) this.ui.alerts?.(frame.alerts);
     for (const { topic, appId, callback, onError } of this.listeners) {
-      if (frame.errors?.[topic]) onError?.(frame.errors[topic]);
-      else if (
+      // A failed host read may still include authorized application metrics.
+      if (
         frame[topic] != null &&
         (topic !== "logs" || appId === frame.logs.app_id)
       )
         callback(frame[topic], frame.sampled_at);
+      if (frame.errors?.[topic]) onError?.(frame.errors[topic], frame[topic]);
     }
   }
   disconnected(code) {
@@ -282,7 +288,9 @@ class Feed {
   async poll() {
     if (this.polling || this.lifetime.signal.aborted) return;
     const request = (this.polling = new AbortController());
-    const { topics, app_id } = this.subscription();
+    const subscription = this.subscription();
+    this.pollKey = JSON.stringify(subscription);
+    const { topics, app_id } = subscription;
     const params = new URLSearchParams({ topics: topics.join(",") });
     if (app_id) params.set("app_id", app_id);
     const timer = setTimeout(() => request.abort(), 15000);
@@ -379,7 +387,7 @@ class Feed {
     this.listeners.clear();
     // The server suppresses unchanged frames. A fresh view needs its first
     // snapshot even when it subscribes to exactly the same topics.
-    this.sent = null;
+    this.pollKey = this.sent = null;
     if (this.command) this.disconnected();
     this.change();
   }
