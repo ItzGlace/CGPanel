@@ -62,6 +62,12 @@ for engine in ['mysql','postgresql']:
  stale=studio('update',ok=False,schema=schema,table=table,key={'id':'1'},token=row['token'],values={'label':'overwrite'});assert 'changed since' in stale.stderr
  studio('delete',ok=False,schema=schema,table=table,key={},token=row['token'])
  current=studio('table',schema=schema,table=table)['rows'][0];assert current['values'][1]=='updated'
+ query(engine,'CREATE VIEW visible_items AS SELECT id,label FROM workspace_items')
+ view=studio('table',schema=schema,table='visible_items')
+ assert not view['editable'] and view['rows'][0]['values']==['1','updated']
+ studio('insert',ok=False,schema=schema,table='visible_items',values={'label':'forbidden'})
+ studio('alter_table',ok=False,schema=schema,table='visible_items',change='drop',column='label',confirm='label')
+ studio('drop_table',schema=schema,table='visible_items',confirm='visible_items')
  studio('alter_table',schema=schema,table=table,change='add',column='note',type='varchar')
  studio('alter_table',schema=schema,table=table,change='rename',column='note',new_name='notes')
  studio('alter_table',ok=False,schema=schema,table=table,change='drop',column='notes',confirm='wrong')
@@ -93,14 +99,48 @@ for engine in ['mysql','postgresql']:
  studio('delete',ok=False,schema=schema,table=odd,key={'a':1},token=one['token'])
  studio('delete',schema=schema,table=odd,key={'a':1,'b':1},token=one['token']);assert len(studio('table',schema=schema,table=odd)['rows'])==1
  studio('drop_table',schema=schema,table=odd,confirm=odd)
+ # DB-API interpolation must not change quoted identifiers on parameterized statements.
+ # These table names differ by one literal percent. Reads and writes must stay separate.
+ for percent in ('sales%', 'sales%%'):
+  studio('create_table',schema=schema,table=percent,columns=[{'name':'id%','type':'integer','primary':True},{'name':'share%s','type':'text'}])
+  studio('insert',schema=schema,table=percent,values={'id%':1,'share%s':percent})
+ def percent_row(target):
+  return studio('table',schema=schema,table=target,sort='share%s')['rows'][0]
+ row=percent_row('sales%%');assert row['values']==['1','sales%%']
+ studio('update',schema=schema,table='sales%%',key={'id%':'1'},token=row['token'],values={'share%s':'50%'})
+ row=percent_row('sales%%');assert row['values']==['1','50%']
+ studio('delete',ok=False,schema=schema,table='sales%',key={'id%':'1'},token=row['token'])
+ studio('delete',schema=schema,table='sales%%',key={'id%':'1'},token=row['token'])
+ assert not studio('table',schema=schema,table='sales%%')['rows']
+ assert percent_row('sales%')['values']==['1','sales%']
+ for percent in ('sales%', 'sales%%'):
+  studio('drop_table',schema=schema,table=percent,confirm=percent)
  query(engine,'CREATE TABLE big_rows(id INTEGER PRIMARY KEY,label '+('MEDIUMTEXT' if engine=='mysql' else 'TEXT')+')')
  query(engine,"INSERT INTO big_rows VALUES "+','.join("("+str(i)+",REPEAT('x',70000))" for i in range(1,31)))
  first=studio('table',schema=schema,table='big_rows');assert first['bytes_limited'] and 0<len(first['rows'])<30
  second=studio('table',schema=schema,table='big_rows',offset=len(first['rows']))
  assert int(second['rows'][0]['values'][0])==len(first['rows'])+1
  truncated=query(engine,'SELECT * FROM big_rows');assert truncated['truncated']
+ if engine=='postgresql':
+  changed=query(engine,"UPDATE big_rows SET label=REPEAT('y',70000) RETURNING label")
+  assert changed['truncated']
+  assert query(engine,"SELECT count(*) FROM big_rows WHERE label LIKE 'y%'")['rows']==[['0']]
  studio('drop_table',schema=schema,table='big_rows',confirm='big_rows')
  if engine=='postgresql':
+  # Only pg_ is reserved. A covering index's INCLUDE payload is not a key.
+  query(engine,'CREATE SCHEMA pgapp')
+  query(engine,'CREATE TABLE pgapp.entries(id INTEGER, note TEXT, PRIMARY KEY(id) INCLUDE(note))')
+  catalog=studio('catalog')
+  assert any(t['schema']=='pgapp' and t['name']=='entries' for t in catalog['tables'])
+  assert catalog['table_count']==len(catalog['tables'])
+  studio('insert',schema='pgapp',table='entries',values={'id':'1','note':None})
+  page=studio('table',schema='pgapp',table='entries')
+  assert page['primary_key']==['id'] and page['rows'][0]['values']==['1',None]
+  studio('update',schema='pgapp',table='entries',key={'id':'1'},token=page['rows'][0]['token'],values={'note':'visible'})
+  assert query(engine,'SELECT note FROM pgapp.entries')['rows']==[['visible']]
+  studio('create_table',ok=False,schema='pg_catalog',table='forbidden',columns=[{'name':'id','type':'integer'}])
+  studio('drop_table',schema='pgapp',table='entries',confirm='entries')
+  query(engine,'DROP SCHEMA pgapp')
   query(engine,'CREATE MATERIALIZED VIEW materialized_items AS SELECT 1 AS id')
   assert any(t['type']=='MATERIALIZED VIEW' for t in studio('catalog')['tables'])
   studio('drop_table',schema=schema,table='materialized_items',confirm='materialized_items')

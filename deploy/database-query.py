@@ -26,18 +26,24 @@ def identifier(value,engine):
     quote='`' if engine=='mysql' else '"'
     return quote+value.replace(quote,quote*2)+quote
 
+def bound_identifier(value,engine):
+    # Both drivers process % placeholders even inside quoted identifiers, but
+    # only for execute(sql, params). Plain DDL must keep literal percent signs.
+    return identifier(value,engine).replace('%','%%')
+
 def catalog(cursor,engine):
     if engine=='mysql':
         cursor.execute("SELECT table_schema,table_name,table_type,coalesce(table_rows,0),coalesce(data_length,0)+coalesce(index_length,0) FROM information_schema.tables WHERE table_schema=DATABASE() ORDER BY table_name")
     else:
-        cursor.execute("SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'MATERIALIZED VIEW' WHEN c.relkind='v' THEN 'VIEW' ELSE 'BASE TABLE' END,greatest(c.reltuples,0)::bigint,pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp_%' AND has_table_privilege(c.oid,'SELECT') ORDER BY n.nspname,c.relname")
+        cursor.execute("SELECT n.nspname,c.relname,CASE WHEN c.relkind='m' THEN 'MATERIALIZED VIEW' WHEN c.relkind='v' THEN 'VIEW' ELSE 'BASE TABLE' END,greatest(c.reltuples,0)::bigint,pg_total_relation_size(c.oid) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m') AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_' AND has_table_privilege(c.oid,'SELECT') ORDER BY n.nspname,c.relname")
     return [{'schema':r[0],'name':r[1],'type':r[2],'estimated_rows':int(r[3] or 0),'bytes':int(r[4] or 0)} for r in cursor.fetchall()]
 
 def columns(cursor,engine,schema,table):
     if engine=='mysql':
         cursor.execute("SELECT column_name,column_type,is_nullable,column_default,column_key,extra FROM information_schema.columns WHERE table_schema=%s AND table_name=%s ORDER BY ordinal_position",(schema,table))
         return [{'name':r[0],'type':r[1],'nullable':r[2]=='YES','default':None if r[3] is None else str(r[3]),'primary':r[4]=='PRI','generated':'GENERATED' in r[5].upper(),'auto':'auto_increment' in r[5].lower()} for r in cursor.fetchall()]
-    cursor.execute("SELECT a.attname,format_type(a.atttypid,a.atttypmod),NOT a.attnotnull,pg_get_expr(d.adbin,d.adrelid),EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY(i.indkey)),a.attgenerated<>'',a.attidentity<>'' FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE n.nspname=%s AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",(schema,table))
+    # pg_index.indkey starts at zero and also lists non-key INCLUDE columns.
+    cursor.execute("SELECT a.attname,format_type(a.atttypid,a.atttypmod),NOT a.attnotnull,pg_get_expr(d.adbin,d.adrelid),EXISTS(SELECT 1 FROM pg_index i WHERE i.indrelid=c.oid AND i.indisprimary AND a.attnum=ANY((i.indkey::smallint[])[0:i.indnkeyatts-1])),a.attgenerated<>'',a.attidentity<>'' FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace LEFT JOIN pg_attrdef d ON d.adrelid=c.oid AND d.adnum=a.attnum WHERE n.nspname=%s AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum",(schema,table))
     return [{'name':r[0],'type':r[1],'nullable':r[2],'default':r[3],'primary':r[4],'generated':r[5],'auto':r[6] or bool(r[3] and r[3].startswith('nextval('))} for r in cursor.fetchall()]
 
 def normalized(row):
@@ -56,7 +62,7 @@ def studio(value,connection,cursor):
     engine=value['engine'];action=value['action']
     if action in ('catalog','size'):
         if engine=='mysql':cursor.execute('SELECT coalesce(sum(data_length+index_length),0),count(*) FROM information_schema.tables WHERE table_schema=DATABASE()')
-        else:cursor.execute("SELECT pg_database_size(current_database()),(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_%')")
+        else:cursor.execute("SELECT pg_database_size(current_database()),(SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p','v','m') AND n.nspname<>'information_schema' AND left(n.nspname,3)<>'pg_' AND has_table_privilege(c.oid,'SELECT'))")
         usage=cursor.fetchall()[0];result={'database':value['database'],'engine':engine,'bytes':int(usage[0]),'table_count':int(usage[1]),'estimated':engine=='mysql'}
         if action=='catalog':result['tables']=catalog(cursor,engine)
         return result
@@ -64,9 +70,10 @@ def studio(value,connection,cursor):
     schema=value.get('schema') or (value['database'] if engine=='mysql' else 'public');table=value.get('table','')
     if engine=='mysql' and schema!=value['database']:raise ValueError('Choose this database schema')
     if engine=='postgresql':
-        cursor.execute("SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('pg_catalog','information_schema') AND schema_name NOT LIKE 'pg_%'")
+        cursor.execute("SELECT schema_name FROM information_schema.schemata WHERE schema_name<>'information_schema' AND left(schema_name,3)<>'pg_'")
         if schema not in [r[0] for r in cursor.fetchall()]:raise ValueError('Choose an accessible application schema')
     qualified=identifier(schema,engine)+'.'+identifier(table,engine)
+    bound_table=qualified.replace('%','%%')
     selected=next((t for t in tables if t['schema']==schema and t['name']==table),None)
     if action=='create_table':
         if selected:raise ValueError('Table already exists')
@@ -95,7 +102,7 @@ def studio(value,connection,cursor):
         if sort is not None and sort not in by_name:raise ValueError('Choose a valid sort column')
         direction='DESC' if value.get('direction')=='desc' else 'ASC'
         order=([sort] if sort else [])+[name for name in primary if name!=sort]
-        cursor.execute('SELECT * FROM '+qualified+(' ORDER BY '+','.join(identifier(name,engine)+' '+direction for name in order) if order else '')+' LIMIT %s OFFSET %s',(limit+1,offset))
+        cursor.execute('SELECT * FROM '+bound_table+(' ORDER BY '+','.join(bound_identifier(name,engine)+' '+direction for name in order) if order else '')+' LIMIT %s OFFSET %s',(limit+1,offset))
         fetched=cursor.fetchmany(limit+1);more=len(fetched)>limit;rows=[];size=0
         for row in fetched[:limit]:
             cells=normalized(row);entry={'values':cells,'token':row_token(value,schema,table,row)}
@@ -129,20 +136,20 @@ def studio(value,connection,cursor):
     if not isinstance(fields,dict) or any(name not in by_name or by_name[name]['generated'] for name in fields):raise ValueError('Choose writable columns')
     if any(not (v is None or isinstance(v,(str,int,float,bool))) for v in fields.values()):raise ValueError('Cell values must be text, numbers or NULL')
     if action=='insert':
-        if fields:cursor.execute('INSERT INTO '+qualified+' ('+','.join(identifier(name,engine) for name in fields)+') VALUES ('+','.join('%s' for _ in fields)+')',list(fields.values()))
+        if fields:cursor.execute('INSERT INTO '+bound_table+' ('+','.join(bound_identifier(name,engine) for name in fields)+') VALUES ('+','.join('%s' for _ in fields)+')',list(fields.values()))
         else:cursor.execute('INSERT INTO '+qualified+(' () VALUES ()' if engine=='mysql' else ' DEFAULT VALUES'))
         return {'changed':True,'affected':cursor.rowcount}
     if action not in ('update','delete') or not primary:raise ValueError('A primary key is required to edit or delete a row safely')
     key=value.get('key',{})
     if not isinstance(key,dict) or set(key)!=set(primary) or any(v is None or not isinstance(v,(str,int,float,bool)) for v in key.values()):raise ValueError('Provide the complete primary key')
-    where=' AND '.join(identifier(name,engine)+'=%s' for name in primary);params=[key[name] for name in primary]
-    cursor.execute('SELECT * FROM '+qualified+' WHERE '+where+' FOR UPDATE',params);locked=cursor.fetchall();row=locked[0] if locked else None
+    where=' AND '.join(bound_identifier(name,engine)+'=%s' for name in primary);params=[key[name] for name in primary]
+    cursor.execute('SELECT * FROM '+bound_table+' WHERE '+where+' FOR UPDATE',params);locked=cursor.fetchall();row=locked[0] if locked else None
     if row is None:raise ValueError('Row no longer exists; refresh the table')
     if not hmac.compare_digest(str(value.get('token','')),row_token(value,schema,table,row)):raise ValueError('Row changed since it was loaded; refresh before saving')
-    if action=='delete':cursor.execute('DELETE FROM '+qualified+' WHERE '+where,params)
+    if action=='delete':cursor.execute('DELETE FROM '+bound_table+' WHERE '+where,params)
     else:
         if not fields:raise ValueError('No values to update')
-        cursor.execute('UPDATE '+qualified+' SET '+','.join(identifier(name,engine)+'=%s' for name in fields)+' WHERE '+where,list(fields.values())+params)
+        cursor.execute('UPDATE '+bound_table+' SET '+','.join(bound_identifier(name,engine)+'=%s' for name in fields)+' WHERE '+where,list(fields.values())+params)
     return {'changed':True,'affected':cursor.rowcount}
 
 def execute(value):
