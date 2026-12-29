@@ -120,6 +120,18 @@ fn memory(text: &str) -> Option<(u64, u64)> {
     Some((used, total))
 }
 
+fn load_average(text: &str) -> Option<[f64; 3]> {
+    let mut fields = text.split_whitespace();
+    let mut average = [0.0_f64; 3];
+    for value in &mut average {
+        *value = fields.next()?.parse().ok()?;
+        if !value.is_finite() || *value < 0.0 {
+            return None;
+        }
+    }
+    Some(average)
+}
+
 fn disk() -> Option<(u64, u64)> {
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: the literal is NUL-terminated and statvfs initializes stat on success.
@@ -194,6 +206,7 @@ pub(super) async fn sample() -> Result<Value> {
     let value = json!({
         "sampled_at":sampled_at,
         "cpu_percent":busy,
+        "load_average":load_average(&read("/proc/loadavg")),
         "memory_used_bytes":memory.map(|n|n.0),"memory_total_bytes":memory.map(|n|n.1),
         "disk_used_bytes":disk.map(|n|n.0),"disk_total_bytes":disk.map(|n|n.1),
         "network_rx_bps":speed.map(|n|n.0),"network_tx_bps":speed.map(|n|n.1),
@@ -241,6 +254,15 @@ mod tests {
             Some((61440, 102400))
         );
         assert_eq!(memory("MemTotal: 100 kB"), None);
+    }
+    #[test]
+    fn load_average_reports_only_the_three_time_windows() {
+        assert_eq!(
+            load_average("0.21 1.17 2.10 1/236 23456\n"),
+            Some([0.21, 1.17, 2.1])
+        );
+        assert!(load_average("0.21 1.17").is_none());
+        assert!(load_average("0.21 NaN 2.10").is_none());
     }
     #[test]
     fn service_status_uses_loaded_units_and_ssh_socket() {
