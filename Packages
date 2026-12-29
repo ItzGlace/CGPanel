@@ -1,17 +1,17 @@
 Package: cgpanel
-Version: 0.7.2
+Version: 0.7.5
 Architecture: amd64
 Maintainer: CGPanel maintainers <maintainers@cgpanel.invalid>
 Section: web
 Priority: optional
-Installed-Size: 77011
+Installed-Size: 77121
 Depends: ca-certificates, curl, gnupg, python3, python3-venv, python3-pymysql, python3-psycopg2, python3-sqlparse, nginx, libnginx-mod-http-modsecurity, podman, uidmap, slirp4netns, fuse-overlayfs, dbus-user-session, mariadb-server, postgresql-16, bind9, bind9-utils, nftables, fail2ban, openssl, openssh-server, vsftpd, bubblewrap, e2fsprogs, util-linux, postfix, dovecot-core, dovecot-imapd, dovecot-lmtpd, rspamd, redis-server, rclone, iptables, libssl3t64, libc6 (>= 2.39)
 Homepage: https://github.com/ItzGlace/CGPanel
 Description: CGPanel isolated application hosting panel
  Hosting panel, privileged provisioning broker and database workspace.
  Fresh hosts require cgpanel-setup with a public IP and dedicated-host flag.
  Existing installations are upgraded with snapshot and health-check recovery.
-Filename: ./cgpanel_0.7.2_amd64.deb
-Size: 58096016
-SHA256: 8fb1bd3ba4ee239055c1b35de0de28139726407f37a9ff726d7e29d5466e8a55
+Filename: ./cgpanel_0.7.5_amd64.deb
+Size: 58103800
+SHA256: 8bf8995c8834608177d8df6cc949152494d8eb667da7febe8018c94115c945ec
 
