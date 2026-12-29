@@ -1,0 +1,138 @@
+.updates {
+  display: grid;
+  gap: 18px;
+  color: var(--ink);
+  container-type: inline-size;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.updates [hidden] { display: none !important; }
+.update-box {
+  min-width: 0;
+  padding: clamp(16px, 2.4cqw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.updates header, .update-actions, .update-status, .update-box h2, .update-box label,
+.update-work > div, .updates dd {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.updates header, .update-box label, .update-work > div { justify-content: space-between; }
+.updates header, .update-actions, .updates dd { flex-wrap: wrap; }
+.updates header { gap: 20px; }
+.update-status { gap: 14px; }
+.update-icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.updates[data-state="failed"] .update-icon {
+  color: var(--danger);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.update-box h2, .update-box label { font-size: 16px; font-weight: 600; }
+#update-title { font-size: 20px; line-height: 1.3; letter-spacing: -.02em; }
+.update-box p, .updates dt { font-size: 14px; line-height: 1.55; color: var(--muted); }
+.update-box button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 15px;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.update-box button.primary { border-color: var(--accent); background: var(--accent); color: var(--surface); }
+.update-box button:hover:not(:disabled) { border-color: var(--accent); filter: brightness(.95); }
+.update-box button:disabled { opacity: .6; cursor: wait; }
+.updates dl {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr 1.4fr;
+  gap: 18px;
+  padding-top: 22px;
+  margin-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.updates dd { margin-top: 5px; font-size: 15px; font-weight: 500; }
+.updates a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.updates a:hover { text-decoration: underline; text-underline-offset: 4px; }
+.update-message, .updates details {
+  padding: 14px 16px;
+  margin-top: 20px;
+  background: var(--subtle);
+  border-radius: 8px;
+  font-size: 14px;
+}
+.updates summary { color: var(--accent); cursor: pointer; font-weight: 500; }
+#update-body, .update-message { white-space: pre-wrap; max-height: 20rem; overflow: auto; }
+#update-body { margin-top: 14px; }
+.update-message {
+  color: var(--danger);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+#update-offline, .updates[data-state="deferred"] #update-problem { color: var(--warning); }
+.update-work { margin-top: 22px; font-size: 14px; }
+.update-work progress {
+  display: block;
+  width: 100%;
+  height: 9px;
+  margin-top: 8px;
+  overflow: hidden;
+  border: none;
+  border-radius: 9px;
+  accent-color: var(--accent);
+}
+.update-work progress::-webkit-progress-bar { background: var(--subtle); }
+.update-work progress::-webkit-progress-value { background: var(--accent); border-radius: 9px; }
+.update-options { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.update-options h2 svg { color: var(--accent); }
+.update-options p, .update-options a, #update-save-off { margin-top: 12px; }
+.update-options label { cursor: pointer; }
+#auto-update {
+  appearance: none;
+  display: inline-grid;
+  align-items: center;
+  width: 40px;
+  height: 23px;
+  padding: 3px;
+  flex-shrink: 0;
+  border-radius: 23px;
+  background: var(--muted);
+  cursor: pointer;
+}
+#auto-update::before { content: ""; width: 17px; height: 17px; background: var(--surface); border-radius: 50%; }
+#auto-update:checked { background: var(--accent); }
+#auto-update:checked::before { transform: translateX(17px); }
+#auto-update:disabled { opacity: .6; cursor: wait; }
+@media (prefers-reduced-motion: no-preference) {
+  #auto-update::before { transition: transform .16s ease; }
+}
+@media (forced-colors: active) {
+  #auto-update { appearance: auto; }
+  #auto-update::before { content: none; }
+}
+@container (width < 660px) {
+  .updates dl, .update-options { grid-template-columns: minmax(0, 1fr); }
+  .update-actions { width: 100%; }
+  .update-actions button { flex: 1 1 auto; min-height: 44px; }
+}

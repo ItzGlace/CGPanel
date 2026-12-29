@@ -1,4 +1,6 @@
-export function workspaceTools({api,esc,glyph,toast,getCurrent,getMe}) {
+import { live } from '/live.js';
+
+export function workspaceTools({api,esc,glyph,toast,modal,getCurrent,getMe}) {
   const $=s=>document.querySelector(s), content=()=>$('#content');
   const btn=(label,action,primary=false)=>`<button type="button" data-fm="${action}" class="inline-flex items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition motion-reduce:transition-none disabled:opacity-40 ${primary?'border-emerald-800 bg-forest text-white hover:bg-emerald-900':'border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:bg-emerald-50'}">${label}</button>`;
   const size=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
@@ -149,9 +151,191 @@ export function workspaceTools({api,esc,glyph,toast,getCurrent,getMe}) {
     document.querySelectorAll('[data-rotate]').forEach(button=>button.onclick=safe(()=>jobs('ide',button.dataset.rotate,{enabled:true,rotate:true})));
     document.querySelectorAll('[data-launch]').forEach(button=>button.onclick=safe(async()=>{const result=await api('/v4/ide/'+button.dataset.launch+'/password','POST',{});const area=$('#ide-secret-'+button.dataset.launch);area.hidden=false;area.innerHTML=`<p class="mb-2 text-xs text-slate-500">Use this password on the IDE login screen:</p><input readonly aria-label="IDE password" class="w-full rounded-lg border border-slate-200 p-3 font-mono text-xs" value="${esc(result.password)}"><a href="${esc(button.dataset.url)}" target="_blank" rel="noopener noreferrer" class="mt-3 inline-block text-xs font-medium text-emerald-700">Launch code-server ↗</a>`}));
   }
-  async function updates(){const info=await api('/v4/updates');content().innerHTML=`<div class="grid gap-5 lg:grid-cols-2"><section class="rounded-xl border border-slate-200 bg-white p-6"><span class="text-[10px] font-semibold tracking-widest text-emerald-600">RELEASE CHANNEL · STABLE</span><h2 class="mt-3 text-2xl font-semibold">CGPanel ${esc(info.installed)}</h2><p class="mt-3 text-xs leading-6 text-slate-500">Updates come from published stable releases in ItzGlace/CGPanel on GitHub. Each update verifies the bundle checksum, creates a recovery snapshot, and checks the panel after installation.</p><label class="mt-6 flex items-center gap-3 text-sm"><input id="auto-update" type="checkbox" ${info.config.enabled?'checked':''} class="size-4 accent-emerald-700"> Automatically install stable updates</label><p class="mt-2 text-[11px] text-slate-400">Checked every six hours. Panel access pauses briefly during installation.</p><div class="mt-6 flex gap-3">${btn('Check for updates','check')}${btn('Install available update','apply',true)}</div></section><section class="rounded-xl border border-slate-200 bg-white p-6"><h2 class="text-sm font-semibold">Update status</h2><dl class="mt-5 space-y-4 text-xs"><div><dt class="text-slate-400">Status</dt><dd class="mt-1 font-medium">${esc(info.status.state||'Not checked yet')}</dd></div><div><dt class="text-slate-400">Latest release</dt><dd class="mt-1">${esc(info.status.available||'—')}</dd></div><div><dt class="text-slate-400">Last check</dt><dd class="mt-1">${info.status.checked_at?date(info.status.checked_at):'—'}</dd></div></dl>${info.status.error?`<p class="mt-4 rounded-lg bg-red-50 p-3 text-xs text-red-700">${esc(info.status.error)}</p>`:''}<a href="https://github.com/ItzGlace/CGPanel/releases" target="_blank" rel="noopener noreferrer" class="mt-6 inline-block text-xs text-emerald-700">Release notes ↗</a></section></div>`;
-    $('#auto-update').onchange=safe(async e=>{await api('/v4/updates','POST',{action:'settings',enabled:e.target.checked});toast(e.target.checked?'Automatic updates enabled':'Automatic updates disabled')});
-    document.querySelectorAll('[data-fm]').forEach(button=>button.onclick=safe(async()=>{if(button.dataset.fm==='apply'&&!confirm('Install the available stable update? Panel access will briefly restart.'))return;await api('/v4/updates','POST',{action:button.dataset.fm});toast('Update task started. Refresh this page to see its status.')}));
+  let unsubscribeUpdates;
+  async function updates() {
+    unsubscribeUpdates?.();
+    const mount = content().firstElementChild;
+    let info = await api('/v4/updates');
+    if (content().firstElementChild !== mount || getCurrent() !== 'updates') return;
+    content().innerHTML = `
+      <div class="updates">
+        <section class="update-box" aria-labelledby="update-title">
+          <header>
+            <div class="update-status">
+              <span class="update-icon"></span>
+              <div><h2 id="update-title" aria-live="polite"></h2><p id="update-source"></p></div>
+            </div>
+            <div class="update-actions">
+              <button type="button" data-fm="check" class="secondary">${glyph('refresh-cw','size-4')} <span>Check for updates</span></button>
+              <button type="button" data-fm="apply" class="primary" hidden>${glyph('download','size-4')} <span>Install update</span></button>
+            </div>
+          </header>
+          <div class="update-work" hidden>
+            <div><span id="update-stage" role="status"></span><span id="update-percent"></span></div>
+            <progress aria-labelledby="update-stage" max="100"></progress>
+          </div>
+          <div id="update-problem" class="update-message" role="alert" hidden></div>
+          <div id="update-request" class="update-message" role="alert" hidden></div>
+          <div id="update-offline" class="update-message" role="status" hidden></div>
+          <dl>
+            <div><dt>Installed version</dt><dd id="update-installed"></dd></div>
+            <div><dt>Latest on this channel</dt><dd><span id="update-latest"></span>
+              <a id="update-notes" target="_blank" rel="noopener noreferrer">Release notes ${glyph('external-link','size-3.5')}</a>
+            </dd></div>
+            <div><dt>Last successful check</dt><dd id="update-checked"></dd></div>
+          </dl>
+          <details hidden><summary>What’s new in <span id="update-tag"></span></summary><div id="update-body"></div></details>
+        </section>
+        <div class="update-options">
+          <section class="update-box">
+            <label for="auto-update"><span>Automatic installation</span>
+              <input id="auto-update" role="switch" type="checkbox" aria-describedby="update-schedule">
+            </label>
+            <p id="update-schedule"></p>
+            <button class="secondary" type="button" id="update-save-off" hidden>Save as off</button>
+          </section>
+          <section class="update-box">
+            <h2>${glyph('shield-check','size-5')} Installation safeguards</h2>
+            <p id="update-safety"></p>
+            <a href="#jobs">Review background jobs ${glyph('arrow-right','size-4')}</a>
+          </section>
+        </div>
+      </div>`;
+    const root = content().querySelector('.updates');
+    const here = () => root.isConnected && getCurrent() === 'updates' && getMe()?.role === 'admin';
+    const view = selector => root.querySelector(selector);
+    const toggle = view('#auto-update');
+    const saveOff = view('#update-save-off');
+    const check = view('[data-fm="check"]');
+    const install = view('[data-fm="apply"]');
+    const title = {checking:'Checking for updates', waiting:'Waiting to continue', downloading:'Downloading update',
+      installing:'Installing update', available:'Update available', current:'No newer release', failed:'Update failed',
+      deferred:'Installation deferred', no_stable_release:'No stable release found'};
+    const version = value => typeof value === 'string' && /^v?\d+\.\d+\.\d+$/.test(value) ? 'v' + value.replace(/^v/, '') : '';
+    const message = (selector, value) => {
+      const element = view(selector);
+      element.hidden = !value;
+      if (element.textContent !== value) element.textContent = value;
+    };
+    const revision = ({state, started_at, checked_at, updated_at} = {}) =>
+      [state, started_at, checked_at, updated_at].join('/');
+    let posting = false, queued, timeout, offline = false;
+    function renderStatus() {
+      const channel = info.channel || info.status?.channel;
+      const status = info.status?.channel && info.status.channel !== channel ? {} : info.status || {};
+      const {state, checked_at, progress, error} = status;
+      const active = ['checking', 'waiting', 'downloading', 'installing'].includes(state);
+      const current = version(info.installed), latest = version(status.available);
+      const upgrade = current && latest && latest.localeCompare(current, 'en', {numeric:true}) > 0;
+      const retry = state === 'failed' || state === 'deferred';
+      const apt = channel === 'apt', bundle = channel === 'github';
+      const heading = state === 'available' && !upgrade ? 'Check for a newer release' :
+        state === 'current' && status.updated_at && status.updated_at >= checked_at ? 'Update installed' : title[state];
+      message('#update-title', queued ? 'Waiting for the updater' : heading || 'Ready to check');
+      const icon = active || queued ? 'refresh-cw' : state === 'current' ? 'circle-check' : 'download';
+      const symbol = view('.update-icon');
+      if (symbol.dataset.icon !== icon) {
+        symbol.dataset.icon = icon;
+        symbol.innerHTML = glyph(icon, 'size-5');
+      }
+      root.dataset.state = state || '';
+      message('#update-source', apt ? 'Signed APT repository' : bundle ? 'Stable GitHub releases' : 'Channel unavailable');
+      message('#update-installed', current || info.installed || 'Unavailable');
+      message('#update-latest', latest || 'Unknown');
+      message('#update-checked', checked_at ? date(checked_at) : 'No successful check recorded');
+      const notes = view('#update-notes');
+      notes.hidden = !latest;
+      if (latest) notes.href = 'https://github.com/ItzGlace/CGPanel/releases/tag/' + latest;
+      view('details').hidden = !latest || !status.release_notes;
+      message('#update-tag', latest);
+      message('#update-body', status.release_notes || '');
+      view('.update-work').hidden = !active || !!queued;
+      message('#update-stage', status.stage || 'Waiting for progress');
+      const meter = view('progress');
+      const measured = Number.isFinite(progress) && progress >= 0 && progress <= 100;
+      if (measured) meter.value = progress;
+      else meter.removeAttribute('value');
+      message('#update-percent', measured ? progress + '%' : '');
+      message('#update-problem', queued ? '' : error || '');
+      check.disabled = active || !!queued || posting || offline;
+      install.disabled = check.disabled;
+      install.hidden = !upgrade || !(apt || bundle) || !(state === 'available' || retry);
+      check.querySelector('span').textContent = retry ? 'Retry check' : 'Check for updates';
+      install.querySelector('span').textContent = retry ? 'Retry installation' : 'Install update';
+      saveOff.hidden = info.config?.valid !== false;
+      saveOff.disabled = toggle.disabled = posting || offline;
+      if (!posting) toggle.checked = info.config?.enabled === true;
+      message('#update-schedule', info.config?.enabled
+        ? 'CGPanel checks about every six hours and installs stable updates automatically. Panel access pauses briefly during installation.'
+        : 'Automatic installation is off. You can still check for updates and install them manually.');
+      const verification = apt ? 'APT verifies the repository signature and package checksum.' :
+        bundle ? 'CGPanel verifies the release bundle checksum.' : '';
+      message('#update-safety', (verification + ' The installer takes a recovery snapshot before applying changes and checks panel health afterward.').trim());
+    }
+    function receive(data) {
+      if (!here()) return;
+      offline = false;
+      message('#update-offline', '');
+      if (queued && queued !== revision(data.status)) {
+        clearTimeout(timeout);
+        queued = null;
+        message('#update-request', '');
+      }
+      info = data;
+      renderStatus();
+    }
+    async function submit(action) {
+      if (!here() || posting) return;
+      const settings = action === 'settings';
+      const enabled = toggle.checked;
+      if (!settings) queued = revision(info.status);
+      posting = true;
+      message('#update-request', '');
+      renderStatus();
+      try {
+        await api('/v4/updates', 'POST', settings ? {action, enabled} : {action});
+        if (!here()) return;
+        if (settings) {
+          info = {...info, config:{...info.config, enabled, valid:true}};
+          toast(enabled ? 'Automatic updates enabled' : 'Automatic updates disabled');
+        } else if (queued) {
+          // A successful POST only enqueues the systemd service. Wait for a new status.
+          timeout = setTimeout(() => {
+            if (!here() || !queued) return;
+            queued = null;
+            message('#update-request', 'No new status received. Verify the updater service before retrying.');
+            renderStatus();
+          }, 20000);
+        }
+      } catch (error) {
+        if (!settings) queued = null;
+        if (here()) message('#update-request', error.message);
+      } finally {
+        posting = false;
+        if (here()) renderStatus();
+      }
+    }
+    toggle.onchange = () => submit('settings');
+    saveOff.onclick = () => submit('settings');
+    check.onclick = () => submit('check');
+    install.onclick = () => {
+      const target = info.status.available, channel = info.channel;
+      modal('Install the latest stable update?',
+        `<p>CGPanel will recheck the configured channel and install its latest stable release. The last check found ${esc(target)}. Panel access will pause briefly during installation.</p>`,
+        'Install update', async () => {
+          if (!here() || install.disabled || install.hidden || channel !== info.channel || target !== info.status.available)
+            throw new Error('The update status changed. Close this dialog and review the latest status.');
+          $('#dialog').close();
+          await submit('apply');
+        });
+    };
+    renderStatus();
+    unsubscribeUpdates = live.subscribe('updates', receive, {onError: error => {
+      if (!here()) return;
+      offline = true;
+      message('#update-offline', 'Showing the last known status. Reconnecting… ' + (error || ''));
+      renderStatus();
+    }});
   }
   document.addEventListener('click',event=>{const link=event.target.closest('a[href^="#"]');if(!link||!['files','editor'].includes(getCurrent())||link.hash==='#'+getCurrent())return;if(busy){event.preventDefault();event.stopImmediatePropagation();toast('Finish or cancel the transfer first.')}else if(!discard()){event.preventDefault();event.stopImmediatePropagation()}else editor=null},true);
   window.addEventListener('beforeunload',event=>{if(busy||editor?.dirty){event.preventDefault();event.returnValue=''}});
