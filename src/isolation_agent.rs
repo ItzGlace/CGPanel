@@ -186,7 +186,9 @@ fn verify(path: &Path, limits: &Value) -> Result<()> {
         if key == "memory.swap.max" && !path.join(key).exists() && swap == 0 {
             continue;
         }
-        ensure!(read_n(path,key)==Some(want),"Isolation not enforced: expected {key}={want}. Check systemd delegation and cgroups v2");
+        let actual = read_n(path, key);
+        ensure!(actual == Some(want),
+            "Isolation not enforced: expected {key}={want}, got {actual:?}. Check systemd delegation and cgroups v2");
     }
     let cpu =
         std::fs::read_to_string(path.join("cpu.max")).context("Missing cgroup CPU controller")?;
@@ -370,6 +372,8 @@ pub fn app_args(tenant: &str, limits: &Value, create: bool) -> Result<Vec<String
         options.extend(args(&[
             "--cgroup-conf",
             &format!("memory.high={}", high(limits)),
+            "--cgroup-conf",
+            &format!("pids.max={}", limits["pids_max"]),
         ]));
     }
     Ok(options)
@@ -460,7 +464,9 @@ pub async fn apply_app(tenant: &str, id: &str, data: &Value) -> Result<()> {
     update.extend(app_args(tenant, &limits, false)?);
     update.push(name);
     pod(tenant, update, None, 30).await?;
-    soft_limit(&path, &limits)
+    // Some crun/systemd combinations accept --pids-limit but leave the
+    // delegated scope at TasksMax=infinity. Verify every kernel file.
+    repair_scope(&path, &limits)
 }
 
 pub async fn reconcile(reg: &Registry) -> Result<()> {

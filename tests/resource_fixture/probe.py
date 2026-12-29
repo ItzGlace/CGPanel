@@ -151,7 +151,7 @@ def exercise(tenant, worker, sibling, web_port):
         old, neighbor = app_pid(worker), app_pid(sibling)
         assert (workspace / ".ready").exists()
         before = events(group)
-        (workspace / ".request").touch()
+        (workspace / ".request").touch(mode=0o644)
         deadline = time.monotonic() + 45
         checks = 0
         while time.monotonic() < deadline:
