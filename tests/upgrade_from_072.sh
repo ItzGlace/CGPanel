@@ -7,7 +7,7 @@ revision=897f1de54512d7d86ffb8eb9249ca9aa7939d6fc
 archive=$(mktemp -d)
 trap 'rm -rf -- "$archive"' EXIT
 deb=cgpanel_0.7.2_amd64.deb
-for file in InRelease Packages Packages.gz "$deb"; do
+for file in cgpanel-archive-keyring.gpg InRelease Release Release.gpg Packages Packages.gz "$deb"; do
   if git cat-file -e "$revision:$file" 2>/dev/null; then
     git show "$revision:$file" > "$archive/$file"
   else
@@ -20,6 +20,14 @@ done
 gpgv --keyring "$PWD/deploy/cgpanel-archive-keyring.gpg" --status-fd=1 "$archive/InRelease" \
   | grep '^\[GNUPG:\] VALIDSIG A1CFE2796A8924B3D02562BA81BA83CC10B12E2F '
 echo "8fb1bd3ba4ee239055c1b35de0de28139726407f37a9ff726d7e29d5466e8a55  $archive/$deb" | sha256sum --check -
+python3 - "$archive" <<'PY'
+from pathlib import Path
+import sys
+from scripts.verify_apt_publication import check_signed, require
+require(check_signed(Path(sys.argv[1])) == (
+    "v0.7.2", "8fb1bd3ba4ee239055c1b35de0de28139726407f37a9ff726d7e29d5466e8a55"
+), "Unexpected archive baseline")
+PY
 for mode in packaged candidate; do
   docker run --rm --network none -e "CGPANEL_UPDATER_MODE=$mode" -v "$PWD:/project:ro" -v "$archive:/baseline:ro" \
   -e CGPANEL_DISPOSABLE_TEST=1 -e "CGPANEL_UPGRADE_NEW_VERSION=$version" \
