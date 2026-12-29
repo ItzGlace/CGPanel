@@ -53,8 +53,17 @@ schemas = {
     'Job': obj({'id': S, 'owner': S, 'kind': S, 'target': S, 'status': enum('queued', 'running', 'succeeded', 'failed', 'interrupted'), 'result': O, 'error': S, 'created': I, 'started': {'type': 'integer', 'nullable': True}, 'finished': {'type': 'integer', 'nullable': True}}),
     'Queued': obj({'id': S, 'status': {'type': 'string', 'enum': ['queued']}}),
 }
+budget_fields = {
+    'memory_mb': {**I, 'minimum': 64, 'maximum': 1073741824},
+    'cpu_millis': {**I, 'minimum': 50, 'maximum': 1073741824},
+    'disk_mb': {**I, 'minimum': 128, 'maximum': 1073741824},
+    'pids_max': {**I, 'minimum': 16, 'maximum': 32768, 'description': 'Administrator only. Maximum tasks including threads.'},
+    'swap_mb': {**I, 'minimum': 0, 'maximum': 1073741824, 'description': 'Administrator only. Additional swap in MiB, zero disables swap where supported.'},
+    'memory_high_pct': {**I, 'minimum': 50, 'maximum': 99, 'description': 'Administrator only. Memory pressure threshold as a percentage of the hard limit.'},
+}
+app_fields = {**budget_fields, 'limits_locked': {**B, 'description': 'Administrator only. Prevents tenant edits to this application allocation.'}}
 resources = {
-    'apps': ('Application', {'runtime': enum('python','php','node','java','rust','static'), 'mode': enum('web','worker','private'), 'command': S, 'env': {'type': 'object', 'additionalProperties': S}, 'container_port':I, 'memory_mb':I, 'cpu_millis':I, 'disk_mb':I}, ['runtime','mode'], {'name':'website','runtime':'php','mode':'web','command':'','env':{}}),
+    'apps': ('Application', {'runtime': enum('python','php','node','java','rust','static'), 'mode': enum('web','worker','private'), 'command': S, 'env': {'type': 'object', 'additionalProperties': S}, 'container_port':I, **app_fields}, ['runtime','mode'], {'name':'website','runtime':'php','mode':'web','command':'','env':{}}),
     'domains': ('Domain', {'app_id': S}, [], {'name':'example.com','app_id':'APP_ID'}),
     'databases': ('Database', {'engine': enum('mysql','postgresql'), 'allowed_ips': IDS}, ['engine'], {'name':'website','engine':'mysql','allowed_ips':[]}),
     'dns': ('DnsRecord', {'domain_id':S,'type':enum('A','AAAA','CNAME','MX','TXT','NS'),'value':S,'ttl':I}, ['domain_id','type','value'], {'name':'www','domain_id':'DOMAIN_ID','type':'A','value':'203.0.113.20','ttl':300}),
@@ -176,9 +185,9 @@ endpoint('/api/v5/network-range','post','Preview IP and CIDR ranges','Workspace'
 endpoint('/api/v5/apps/{id}/git','post','Workspace Git tools','Workspace','Owned application; fixed status, history, diff or init operations. Full Git is available inside the IDE.',O,{'operation':'status'})
 endpoint('/api/v5/apps/{id}/services','get','Transfer service settings','Workspace','Owned application. Returns SFTP and FTPS status, username, directory and IP restrictions.')
 endpoint('/api/v5/apps/{id}/services','post','Configure SFTP and FTPS','Workspace','Owned application. FTPS requires explicit TLS. A new or rotated password is returned once. Existing sessions close when access is disabled or credentials rotate.',obj({'sftp':B,'ftps':B,'rotate':B,'allowed_ips':IDS},['sftp','ftps']),{'sftp':True,'ftps':False,'rotate':False,'allowed_ips':['203.0.113.0/24']})
-endpoint('/api/v5/users/{id}/budget','get','Read account resource budget','Resources','Own account or administrator. Returns budget, allocated, remaining, and per-application enforcement.')
-endpoint('/api/v5/users/{id}/budget','post','Set account resource budget','Administration','Administrator only. Cannot set below existing allocations. Disk covers application workspaces, not mail, databases or container images.',obj({'memory_mb':I,'cpu_millis':I,'disk_mb':I},['memory_mb','cpu_millis','disk_mb']),{'memory_mb':2048,'cpu_millis':2000,'disk_mb':4096})
-endpoint('/api/v5/apps/{id}/limits','post','Allocate application resources','Resources','Owned running application. Allocations must fit account budget. Workspace migration/growth briefly stops its app and IDE; disk shrinking is rejected.',obj({'memory_mb':I,'cpu_millis':I,'disk_mb':I},['memory_mb','cpu_millis','disk_mb']),{'memory_mb':512,'cpu_millis':1000,'disk_mb':1024})
+endpoint('/api/v5/users/{id}/budget','get','Read account resource budget','Resources','Own account or administrator. Returns total, allocated, free, application limits and account isolation status. Check isolation.enforced and swap_supported before relying on limits.')
+endpoint('/api/v5/users/{id}/budget','post','Set account resource budget','Administration','Administrator only. Cannot set below existing allocations. Disk covers application workspaces only.',{**obj(budget_fields,['memory_mb','cpu_millis','disk_mb']),'additionalProperties':False},{'memory_mb':2048,'cpu_millis':2000,'disk_mb':4096,'pids_max':1024,'swap_mb':0,'memory_high_pct':85})
+endpoint('/api/v5/apps/{id}/limits','post','Allocate application resources','Resources','Send one or more fields. Owners may change RAM, CPU and disk within the account budget unless locked by an administrator. Workspace migration or growth briefly stops the app and IDE. Volumes cannot shrink.',{**obj(app_fields),'additionalProperties':False,'minProperties':1},{'memory_mb':512,'cpu_millis':1000,'disk_mb':1024})
 endpoint('/api/v5/apps/{id}/backup-import','post','Upload a cgp archive','Backups','Owned application. begin supplies size and returns upload; chunk supplies upload, offset and base64 data (at most 196608 decoded bytes); finish validates ownership and registers the archive; cancel removes a partial upload. Limit 2 GiB and two active uploads. Restore is a separate v2 job.',O,{'operation':'begin','size':1048576})
 endpoint('/api/v5/protection/{id}','get','Website protection settings','Security','Owned domain. Provider secret is omitted; secret_set indicates an existing secret.')
 endpoint('/api/v5/protection/{id}','post','Configure website protections','Security','Owned domain. WAF off/detect/enforce; crawlers allow/block_ai/block_all; CAPTCHA off/local/turnstile/hcaptcha/recaptcha. Blank provider secret preserves current. CAPTCHA gates site pages and may affect APIs or webhooks. Rate controls cannot absorb upstream network saturation.',O,{'requests_per_second':20,'connections':30,'waf':'detect','crawlers':'allow','captcha':'off','site_key':'','secret':'','sitemap':True,'sitemap_paths':['/']})
