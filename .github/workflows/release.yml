@@ -11,9 +11,11 @@ concurrency:
 jobs:
   verify:
     uses: ./.github/workflows/ci.yml
-  publish:
+  stage:
     needs: verify
     runs-on: ubuntu-24.04
+    outputs:
+      checksums: ${{ steps.package.outputs.checksums }}
     permissions:
       contents: write
     env:
@@ -55,6 +57,7 @@ jobs:
           python3 tests/release_features.py
           python3 tests/workspace.py
       - name: Package and verify
+        id: package
         run: |
           python3 deploy/install-rclone.py --download-only target/downloads/rclone-v1.75.1-linux-amd64.zip
           python3 deploy/install-certbot.py --download-only target/downloads/certbot-5.10.0-cp312-amd64.tar.gz
@@ -63,17 +66,24 @@ jobs:
           cd dist
           sha256sum cgpanel_*.deb >> SHA256SUMS
           sha256sum --check SHA256SUMS
-      - name: Publish GitHub release with installable assets
+          echo "checksums=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          cd ..
+          python3 tests/release_artifacts.py dist
+      - name: Stage verified assets without changing Latest
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          # A patch release must not be overtaken by an older concurrent build.
-          for attempt in $(seq 1 45); do
-            if gh release view v0.6.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then break; fi
-            if [ "$attempt" -eq 45 ]; then echo 'Previous release is still pending; retry this job after it completes.' >&2; exit 1; fi
-            sleep 20
-          done
           gh release create "$RELEASE_TAG" dist/CGPanel-*.tar.gz dist/cgpanel_*.deb dist/SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "CGPanel $RELEASE_TAG" --notes-file "docs/RELEASE-$RELEASE_TAG.md"
+  publish:
+    needs: stage
+    permissions:
+      contents: write
+    uses: ./.github/workflows/apt.yml
+    with:
+      checksums: ${{ needs.stage.outputs.checksums }}
+    secrets:
+      APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+      APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}

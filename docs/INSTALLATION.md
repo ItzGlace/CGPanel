@@ -41,6 +41,6 @@ The Certbot package versions, wheel names and SHA-256 pins are recorded in `depl
 
 ## Maintaining the signed repository
 
-The `apt` Git branch contains a flat signed repository hosted over GitHub HTTPS. Public keys are committed; private signing keys must never be committed. The initial signing key is held in the private environment directory `/workspace/cgpanel-dev/apt-signing` (mode 0700). The repository owner should securely back up/control that key and add its armored secret-key export to the repository Actions secret **APT_SIGNING_KEY** to enable future automatic signed APT publication. The workflow checks the pinned fingerprint. Without that secret, GitHub binary releases still publish and the APT repository retains its last signed package.
+The `apt` branch contains a flat signed repository hosted over GitHub HTTPS. Only the public key belongs in Git. Stable releases remain drafts until the signing job verifies the public APT candidate and package. Missing signing credentials fail the release job.
 
-The `Publish signed APT repository` workflow runs after a successful release or manually. It downloads the published `.deb`, verifies its release checksum, signs the package index and pushes the `apt` branch. Initial key expiration is November 19, 2028; rotate the key and pinned fingerprint before it expires. Keep the bootstrap, public key and signing workflow in sync during rotation.
+See [APT publication and recovery](APT-PUBLICATION.md) to restore the original archive secret, repair a stale repository or resume a failed release.
