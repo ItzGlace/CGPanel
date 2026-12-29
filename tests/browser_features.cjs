@@ -3,6 +3,9 @@ const {chromium}=require('playwright');const assert=require('node:assert/strict'
 (async()=>{const browser=await chromium.launch({executablePath:process.env.CGPANEL_CHROMIUM||(fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),headless:true,args:['--no-sandbox']});
 const page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
 await page.goto(process.env.CGPANEL_BROWSER_URL);await page.locator('[name=username]').fill('admin');await page.locator('[name=password]').fill(process.env.CGPANEL_BROWSER_PASSWORD);await page.locator('#login button[type=submit]').click();await page.locator('#panel').waitFor({state:'visible'});await page.evaluate(()=>{for(const key of Object.keys(localStorage))localStorage.removeItem(key);document.querySelector('#cgp-tour')?.remove();localStorage.setItem('cgp-tour-v5-'+JSON.parse('null'),'1')});
+// Browser traffic below belongs to example.com. SQLite creation timestamps
+// have one-second resolution, so a subdomain can legitimately sort first.
+await page.evaluate(() => sessionStorage.setItem('cgp-domain', 'a'.repeat(32)));
 for(const width of [1440,390]){await page.setViewportSize({width,height:1000});for(const route of ['protection','captcha','analytics','mcp','login-security','database-studio','domains','apps','mail','updates']){
 await page.goto(process.env.CGPANEL_BROWSER_URL+'/#'+route);await page.waitForFunction(()=>!document.querySelector('#content .busy'));await page.waitForTimeout(100);await page.evaluate(()=>document.querySelector('#cgp-tour')?.remove());
 const text=await page.locator('#content').innerText();assert(!text.includes('Failed to')&&!text.includes('Unknown operation'),route+': '+text);
@@ -37,5 +40,10 @@ await site.route('http://example.com/**',async route=>{
 });
 await site.goto('http://example.com/welcome?secret=discard');await site.waitForFunction(()=>!!window.CGPanelAnalytics);await site.locator('button').click();await site.evaluate(()=>history.pushState({},'', '/pricing?secret=discard'));await site.mouse.move(100,120);
 await page.waitForFunction(async()=>{const data=await (await fetch('/api/v2/analytics/'+('a'.repeat(32)))).json();return data.pages?.some(p=>p.path==='/pricing')&&data.daily.reduce((n,d)=>n+d.views,0)===2;});
-await page.locator('[data-v2=refresh]').click();await page.waitForFunction(()=>document.querySelector('#content')?.textContent.includes('/pricing'));assert((await page.locator('#content').innerText()).includes('pricing'));await site.close();
+assert.equal(await page.locator('#v2-domain').inputValue(), 'a'.repeat(32));
+const refreshed = page.waitForResponse(r => r.url().includes('/api/v2/analytics/' + 'a'.repeat(32)));
+await page.locator('[data-v2=refresh]').click();
+const report = await (await refreshed).json();
+assert(report.pages.some(p => p.path === '/pricing'), 'Refresh omitted the captured navigation');
+await page.waitForFunction(()=>document.querySelector('#content')?.textContent.includes('/pricing'));assert((await page.locator('#content').innerText()).includes('pricing'));await site.close();
 assert.deepEqual(errors,[]);await browser.close();console.log('PASS: 20 desktop/mobile views, analytics controls, domain grouping, editor find/scroll/wrap/Ctrl+F; no browser exceptions');})().catch(e=>{console.error(e);process.exit(1)});
