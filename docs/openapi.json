@@ -359,7 +359,7 @@
         "tags": [
           "Administration"
         ],
-        "description": "Administrator only. Installed version, settings and latest updater state.",
+        "description": "Administrator only. Reports the installed version, channel, automatic update preference and the last known state. Times are Unix seconds. An unavailable candidate must not be interpreted as current.",
         "security": [
           {
             "AdminBearer": []
@@ -374,8 +374,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true
+                  "$ref": "#/components/schemas/UpdateStatus"
                 }
               }
             }
@@ -1149,6 +1148,94 @@
             }
           }
         }
+      }
+    },
+    "/api/live": {
+      "get": {
+        "operationId": "get_api_live",
+        "summary": "Open a live session",
+        "tags": [
+          "Live"
+        ],
+        "description": "Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "Application errors usually return an error object. Framework/proxy errors may differ. See API guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "101": {
+            "description": "Switching Protocols. Receives subscribed snapshots and control frames."
+          }
+        },
+        "x-websocket-snapshot": {
+          "$ref": "#/components/schemas/LiveSnapshot"
+        }
+      }
+    },
+    "/api/live/snapshot": {
+      "get": {
+        "operationId": "get_api_live_snapshot",
+        "summary": "Read a live snapshot",
+        "tags": [
+          "Live"
+        ],
+        "description": "Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.",
+        "security": [
+          {
+            "SessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Job submissions return queued, not completion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSnapshot"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Application errors usually return an error object. Framework/proxy errors may differ. See API guide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "topics",
+            "in": "query",
+            "description": "Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "description": "Owned application ID for logs.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/users": {
@@ -5190,6 +5277,146 @@
             "additionalProperties": true
           }
         }
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "properties": {
+          "installed": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "apt",
+              "github"
+            ]
+          },
+          "config": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            }
+          },
+          "status": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "installed": {
+                "type": "string"
+              },
+              "available": {
+                "type": "string"
+              },
+              "checked_at": {
+                "type": "integer"
+              },
+              "updated_at": {
+                "type": "integer"
+              },
+              "stage": {
+                "type": "string"
+              },
+              "progress": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "error": {
+                "type": "string"
+              },
+              "release_url": {
+                "type": "string"
+              },
+              "release_notes": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "LiveSnapshot": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "snapshot"
+            ]
+          },
+          "sampled_at": {
+            "type": "integer"
+          },
+          "metrics": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "applications": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "jobs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          },
+          "updates": {
+            "$ref": "#/components/schemas/UpdateStatus"
+          },
+          "logs": {
+            "type": "object",
+            "properties": {
+              "app_id": {
+                "type": "string"
+              },
+              "output": {
+                "type": "string"
+              }
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "type",
+          "sampled_at"
+        ]
       },
       "Cron": {
         "type": "object",

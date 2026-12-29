@@ -30,6 +30,8 @@ Use the [API guide](https://github.com/ItzGlace/CGPanel/blob/main/docs/API.md) f
 | GET | `/api/docs` | List accessible documentation |
 | GET | `/api/docs/{slug}` | Read bundled guide |
 | GET | `/api/overview` | Workspace overview |
+| GET | `/api/live` | Open a live session |
+| GET | `/api/live/snapshot` | Read a live snapshot |
 | GET | `/api/users` | List accounts |
 | POST | `/api/users` | Create tenant account |
 | POST | `/api/users/{id}` | Replace tenant access settings |
@@ -234,7 +236,7 @@ Success response schema:
 
 ## GET /api/v4/updates
 
-Panel update status. Administrator only. Installed version, settings and latest updater state.
+Panel update status. Administrator only. Reports the installed version, channel, automatic update preference and the last known state. Times are Unix seconds. An unavailable candidate must not be interpreted as current.
 
 
 Success response schema:
@@ -243,8 +245,7 @@ Success response schema:
 {
   "application/json": {
     "schema": {
-      "type": "object",
-      "additionalProperties": true
+      "$ref": "#/components/schemas/UpdateStatus"
     }
   }
 }
@@ -596,6 +597,33 @@ Success response schema:
   "application/json": {
     "schema": {
       "$ref": "#/components/schemas/System"
+    }
+  }
+}
+```
+
+## GET /api/live
+
+Open a live session. Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.
+
+
+HTTP 101 Switching Protocols. Snapshot frames follow the `LiveSnapshot` schema.
+
+## GET /api/live/snapshot
+
+Read a live snapshot. Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.
+
+- `topics` (query): Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.
+- `app_id` (query): Owned application ID for logs.
+
+
+Success response schema:
+
+```json
+{
+  "application/json": {
+    "schema": {
+      "$ref": "#/components/schemas/LiveSnapshot"
     }
   }
 }

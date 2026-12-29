@@ -47,8 +47,10 @@ def validate_contract(spec):
             operation_ids.append(op['operationId'])
             for name in __import__('re').findall(r'{([^}]+)}',path):
                 assert any(p['name']==name and p['in']=='path' and p['required'] for p in op['parameters'])
-            assert '200' in op['responses']
-    assert len(operation_ids)==len(set(operation_ids))==83
+            assert ('101' if path=='/api/live' else '200') in op['responses']
+            if path in ('/api/live','/api/live/snapshot'):
+                assert op['security']==[{'SessionCookie':[]}]
+    assert len(operation_ids)==len(set(operation_ids))==85
     def walk(value):
         if isinstance(value,dict):
             if '$ref' in value:

@@ -32,6 +32,21 @@ schemas = {
     'ResourceCreated': obj({'id': S, 'result': O}),
     'Identity': obj({'id': S, 'username': S, 'role': enum('admin', 'user'), 'csrf': {'type': 'string', 'description': 'Empty for bearer authentication.'}}),
     'System': obj({'version': S, 'counts': O, 'events': array(O), 'host': O}),
+    'UpdateStatus': obj({
+        'installed': S, 'channel': enum('apt', 'github'), 'config': obj({'enabled': B}),
+        'status': obj({'state': S, 'channel': S, 'installed': S, 'available': S,
+                       'checked_at': I, 'updated_at': I, 'stage': S,
+                       'progress': {'type': 'integer', 'minimum': 0, 'maximum': 100},
+                       'error': S, 'release_url': S, 'release_notes': S}),
+    }),
+    'LiveSnapshot': obj({
+        'type': enum('snapshot'), 'sampled_at': I,
+        'metrics': obj({'host': O, 'applications': array(O)}),
+        'jobs': array(ref('Job')), 'updates': ref('UpdateStatus'),
+        'logs': obj({'app_id': S, 'output': S}),
+        'alerts': array(obj({'id': S, 'kind': S, 'message': S})),
+        'errors': {'type': 'object', 'additionalProperties': S},
+    }, ['type', 'sampled_at']),
     'Cron': obj({'schedule': S, 'timezone': S}, ['schedule']),
     'Monitor': obj({'enabled': B, 'scheme': enum('http', 'https'), 'path': S, 'interval': I, 'telegram_id': S, 'email_from':S, 'email_to':S, 'security':B, 'request_threshold':I, 'analytics': B, 'automatic_tracking': B, 'clicks': B, 'retention_days': I}, ['scheme', 'path']),
     'BackupPlan': obj({'app_id': S, 'database_ids': IDS, 'destinations': IDS, 'schedule': S, 'timezone': S, 'quiesce': B, 'retention': I, 'enabled': B}, ['app_id', 'schedule']),
@@ -97,7 +112,7 @@ endpoint('/api/v4/runtimes/{id}','get','Current application runtime','Workspace'
 endpoint('/api/v4/ide/{id}','get','Workspace IDE status','Workspace','Owned application code-server installation, state and separate-origin URL.')
 endpoint('/api/v4/ide/{id}/address','post','Set workspace IDE address','Workspace','Choose a domain attached to the owned application. An empty domain_id restores automatic selection. With cdn_https enabled, the launch URL uses standard HTTPS and the CDN must forward to HTTPS port 8443.',O,{"domain_id":"domain_id","cdn_https":True},session=True)
 endpoint('/api/v4/ide/{id}/password','post','Read workspace IDE password','Workspace','Session and CSRF only. Owned application must have its IDE enabled. Passwords never appear in job results.',O,{},session=True)
-endpoint('/api/v4/updates','get','Panel update status','Administration','Administrator only. Installed version, settings and latest updater state.')
+endpoint('/api/v4/updates','get','Panel update status','Administration','Administrator only. Reports the installed version, channel, automatic update preference and the last known state. Times are Unix seconds. An unavailable candidate must not be interpreted as current.',response=ref('UpdateStatus'))
 endpoint('/api/v4/updates','post','Configure or run panel updates','Administration','Administrator only. settings changes enabled; check/apply queue a root-owned system service.',obj({'action':enum('settings','check','apply'),'enabled':B},['action']),{'action':'settings','enabled':False})
 owner=query('owner','Administrator only: tenant ID. Omit to use the authenticated caller; not an all-tenant query.')
 endpoint('/healthz','get','HTTP process health','Public','Does not check broker, DNS, containers or databases.',public=True)
@@ -114,6 +129,15 @@ endpoint('/api/admin/openapi.json','get','Download OpenAPI contract','Administra
 endpoint('/api/docs','get','List accessible documentation','Documentation','Tenant guides for all signed-in users; additional API/operations guides for administrators.',response=array(obj({'slug':S,'title':S})))
 endpoint('/api/docs/{slug}','get','Read bundled guide','Documentation','Known slugs: getting-started, features; admin only: operations, api, reference. Returns sanitized HTML and original Markdown.',response=obj({'slug':S,'title':S,'html':S,'markdown':S}))
 endpoint('/api/overview','get','Workspace overview','Resources','Own counts/events for tenants; all counts/events and host health for administrators.',response=ref('System'))
+endpoint('/api/live','get','Open a live session','Live','Same-origin WebSocket upgrade with a browser session. Authenticate subscriptions with the session CSRF value. No credentials in URLs. See the live guide for frame formats and limits.',session=True)
+live=paths['/api/live']['get']
+del live['responses']['200']
+live['responses']['101']={'description':'Switching Protocols. Receives subscribed snapshots and control frames.'}
+live['x-websocket-snapshot']=ref('LiveSnapshot')
+endpoint('/api/live/snapshot','get','Read a live snapshot','Live',
+         'Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.',
+         parameters=[query('topics','Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.'),query('app_id','Owned application ID for logs.')],
+         response=ref('LiveSnapshot'),session=True)
 endpoint('/api/users','get','List accounts','Accounts','Administrator only. Includes disabled accounts; no password hashes.',response=array(ref('User')))
 endpoint('/api/users','post','Create tenant account','Accounts','Administrator only. Always creates role user. quota defaults to 10 and is clamped 1–100 per resource kind. allowed_ips is up to 32 CIDRs.','UserCreate',{'username':'site_owner','password':'REPLACE_WITH_PRIVATE_PASSWORD','quota':10,'allowed_ips':[]},response=obj({'id':S,'username':S}))
 endpoint('/api/users/{id}','post','Replace tenant access settings','Accounts','Administrator only, cannot change administrator accounts. Send enabled/quota/allowed_ips together; omitted values reset to true/10/[]. Optional nonempty password resets tenant password. Revokes sessions. Does not stop workloads.','UserUpdate',{'enabled':True,'quota':20,'allowed_ips':['203.0.113.0/24']})
@@ -197,7 +221,10 @@ for path,methods in paths.items():
         if body:
             lines.append('Request schema: `'+body['schema'].get('$ref','object').split('/')[-1]+'` in the OpenAPI contract.')
             if 'example' in body:lines.extend(['','```json',json.dumps(body['example'],indent=2),'```'])
-        lines.extend(['','Success response schema:','', '```json',json.dumps(op['responses']['200']['content'],indent=2),'```'])
+        if '101' in op['responses']:
+            lines.extend(['', 'HTTP 101 Switching Protocols. Snapshot frames follow the `LiveSnapshot` schema.'])
+        else:
+            lines.extend(['','Success response schema:','', '```json',json.dumps(op['responses']['200']['content'],indent=2),'```'])
 lines.extend(['','## Resource creation examples','','Add `owner: "TENANT_ID"` for an administrator creating on behalf of a tenant. Replace placeholder IDs and addresses.'])
 for kind,(name,fields,required,example) in resources.items():lines.extend(['',f'### POST /api/resources/{kind}','','```json',json.dumps({'owner':'TENANT_ID',**example},indent=2),'```'])
 lines.extend(['','## Resource action payloads','','All use `POST /api/resource/{id}/{action}`. Empty requests still send `{}`.','', '| Resource / action | JSON body | Result / behavior |','| --- | --- | --- |','| apps / start, stop, restart | `{}` | Start/stop/restart the owned container |','| apps / inspect, logs | `{}` | Captured inspect/log output |','| apps / terminal | `{"command":"id"}` | UID 1000 command, 25-second timeout |','| apps / files | `{}` | Workspace file listing, depth at most 3 |','| apps / read | `{"path":"index.html"}` | Text in `output`; workspace-relative path only |','| apps / write | `{"path":"index.html","content":"Hello"}` | Write bounded text inside workspace |','| databases / access | `{"allowed_ips":["203.0.113.10"]}` | Replace IP/CIDR database remote allowlist (MySQL IPv6 networks require individual addresses) |','| schedules / status | `{}` | Next run and bounded execution history |','| backups / restore | `{"confirm":"RESTORE"}` | Legacy workspace snapshot restore |','| domains / tls | `{"email":"admin@example.com","validation":"http","agree_tos":true}` | Legacy synchronous HTTP certificate request; prefer v2 job |'])
