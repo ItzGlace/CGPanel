@@ -66,6 +66,38 @@ async fn isolated_memory_pressure() -> Result<()> {
     isolation_agent::reconcile(&restored).await?;
     let status = execute(&mut reg, op("budget_status", &tenant, json!({}))).await?;
     ensure!(status["isolation"]["enforced"] == true, "{status}");
+    // Probe the actual Podman template and cgroup counters used by the live
+    // dashboard. Rate fields need two observations beyond the broker cache.
+    for initial in [true, false] {
+        if !initial {
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+        }
+        let host = execute(&mut reg, op("host_metrics", "host", json!({}))).await?;
+        ensure!(
+            host["memory_total_bytes"].as_u64().is_some_and(|n| n > 0)
+                && host["disk_total_bytes"].as_u64().is_some_and(|n| n > 0)
+                && host["uptime_seconds"].is_u64()
+                && (initial || host["cpu_percent"].is_number()),
+            "Host sampling failed: {host}"
+        );
+        let requested =
+            json!({"apps":[{"owner":tenant,"id":worker},{"owner":tenant,"id":sibling}]});
+        let sample = execute(&mut reg, op("app_metrics", "apps", requested)).await?;
+        ensure!(
+            sample["applications"].as_array().is_some_and(|rows| {
+                rows.len() == 2
+                    && rows.iter().all(|row| {
+                        row["status"] == "running"
+                            && row["limits_enforced"] == true
+                            && row["memory_bytes"].is_u64()
+                            && row["memory_max_bytes"] == 128 * 1024 * 1024
+                            && row["cpu_quota_millis"] == 500
+                            && (initial || row["cpu_percent"].is_number())
+                    })
+            }),
+            "Application sampling failed: {sample}"
+        );
+    }
     let result = Command::new("python3")
         .arg("tests/resource_fixture/probe.py")
         .args([&tenant, &worker, &sibling])
