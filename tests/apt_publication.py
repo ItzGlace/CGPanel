@@ -16,6 +16,15 @@ import verify_apt_publication as apt
 
 
 class PublicationTests(unittest.TestCase):
+    def test_cleartext_delimiter(self):
+        release = b"Suite: stable\nSHA256:\n 1234 5 Packages\n"
+        for data in (release, release[:-1], release + b"\n"):
+            apt.match_release(data, release)
+        for data in (release + b"\n\n", release + b"other", release.replace(b"1234", b"4321"),
+                     release.replace(b"\n", b"\r\n"), b"\n" + release):
+            with self.assertRaises(ValueError):
+                apt.match_release(data, release)
+
     def test_release_order(self):
         apt.guard("v0.10.0", "v0.9.9", "v0.9.8", "a", "b")
         apt.guard("v0.8.0", "v0.8.0", "v0.8.0", "a", "a")

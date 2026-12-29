@@ -46,6 +46,13 @@ def assets(folder, tag, checksum):
     return deb
 
 
+def match_release(signed, release):
+    # gpgv can preserve the delimiter newline that Windows GnuPG adds
+    # before the cleartext signature. Require byte equality everywhere else.
+    require(signed in (release, release.removesuffix(b"\n"), release + b"\n"),
+            "Conflicting signed Release files")
+
+
 def check_signed(repo):
     """Verify both signatures with the bootstrap key and follow the hash chain."""
     require((repo / "cgpanel-archive-keyring.gpg").read_bytes() == KEY.read_bytes(), "Archive public key changed")
@@ -56,9 +63,7 @@ def check_signed(repo):
     verify = ["gpgv", "--keyring", KEY]
     signed = subprocess.check_output([*verify, "--output", "-", repo / "InRelease"])
     subprocess.run([*verify, repo / "Release.gpg", repo / "Release"], check=True)
-    # The final newline preceding an OpenPGP cleartext signature is not signed.
-    require(signed.removesuffix(b"\n") == (repo / "Release").read_bytes().removesuffix(b"\n"),
-            "Conflicting signed Release files")
+    match_release(signed, (repo / "Release").read_bytes())
     hashes = signed.decode().split("\nSHA256:\n", 1)
     require(len(hashes) == 2, "Release has no SHA256 section")
     for file in (repo / "Packages", repo / "Packages.gz"):
