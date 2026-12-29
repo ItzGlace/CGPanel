@@ -141,6 +141,16 @@ jobs:
             cgpanel-package-test python3 tests/upgrade.py package
           bash tests/upgrade_from_072.sh "$version"
 
+      - name: Keep verified candidate files for maintainer inspection
+        if: steps.candidate.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cgpanel-candidate-${{ github.sha }}
+          path: target/upgrade-package/bundle/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+
   isolation:
     name: Verify memory isolation on a fresh VM
     runs-on: ubuntu-24.04
