@@ -1,0 +1,228 @@
+@layer components {
+  .studio-layout {
+    display: grid;
+    grid-template-columns: minmax(13rem, 22%) minmax(0, 1fr);
+    gap: 1rem;
+    align-items: start;
+    color: var(--ink);
+  }
+
+  .studio-card {
+    min-width: 0;
+    padding: 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: .75rem;
+    background: var(--surface);
+    overflow-wrap: anywhere;
+  }
+
+  .studio-card h2 { font-size: 1.0625rem; font-weight: 600; }
+  .studio-card a { display: inline-block; margin-top: .75rem; color: var(--accent); }
+  .studio-muted { color: var(--muted); font-size: .8125rem; line-height: 1.55; }
+  .studio-sidebar {
+    position: sticky;
+    top: 5rem;
+    max-height: calc(100dvh - 6rem);
+    overflow: auto;
+    padding: 1rem;
+  }
+  .studio-sidebar > p { margin-top: .25rem; }
+  .studio-main { container-type: inline-size; }
+  .studio-toolbar, .studio-toolbar > div:last-child {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .5rem;
+    min-width: 0;
+  }
+  .studio-toolbar { justify-content: space-between; margin-bottom: 1rem; }
+  .studio-button {
+    max-width: 100%;
+    cursor: pointer;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    padding: .5rem .75rem;
+    font-size: .8125rem;
+    font-weight: 500;
+    line-height: 1.4;
+    background: var(--surface);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .studio-button:disabled { opacity: .55; cursor: not-allowed; }
+  .studio-button:enabled:hover { background: var(--subtle); border-color: var(--accent); }
+  .studio-button:is([data-studio-empty], [data-studio-delete], [data-studio-drop-column], #studio-drop-table) {
+    color: var(--danger);
+    &:enabled:hover { border-color: currentColor; }
+  }
+  .studio-primary, #studio-create, #studio-retry, #studio-add-column {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: white;
+    &:enabled:hover { background: color-mix(in srgb, var(--primary), black 12%); }
+  }
+  .studio-button small, .studio-data th small {
+    display: block;
+    margin-top: .125rem;
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 400;
+  }
+  .studio-tree-group { margin-top: .75rem; }
+  .studio-tree-group .studio-button {
+    display: block;
+    width: 100%;
+    text-align: start;
+    margin-block: .25rem;
+    padding: .5rem .625rem;
+  }
+  #studio-table-tree { margin-left: .5rem; border-left: 1px solid var(--line); padding-left: .5rem; }
+  #studio-table-tree .studio-button { border-color: transparent; }
+  #studio-table-tree .studio-button[hidden] { display: none; }
+  .studio-tree-group .studio-button[aria-current="true"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: currentColor;
+    font-weight: 600;
+  }
+  .studio-tabs {
+    display: flex;
+    gap: .25rem;
+    flex-wrap: wrap;
+    margin-bottom: 1rem;
+    border-bottom: 1px solid var(--line);
+  }
+  .studio-tabs .studio-button {
+    border: none;
+    border-radius: .375rem .375rem 0 0;
+    padding: .625rem .75rem;
+    color: var(--muted);
+  }
+  .studio-tabs [aria-selected="true"]:enabled {
+    color: var(--accent);
+    box-shadow: inset 0 -2px currentColor;
+  }
+  .studio-summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: .5rem;
+    padding: .875rem 1rem;
+    margin-bottom: .75rem;
+    border-radius: .5rem;
+    background: var(--subtle);
+    font-variant-numeric: tabular-nums;
+  }
+  .studio-table-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+    gap: .75rem;
+    margin-top: 1rem;
+  }
+  .studio-table-cards .studio-button { text-align: start; padding: .875rem 1rem; }
+  .studio-scroll {
+    max-width: 100%;
+    max-height: 65vh;
+    overflow: auto;
+    overscroll-behavior-inline: contain;
+  }
+  .studio-scroll:not(:empty) { border: 1px solid var(--line); border-radius: .5rem; }
+  .studio-data {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: .8125rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .studio-data th, .studio-data td {
+    text-align: start;
+    vertical-align: middle;
+    padding: .625rem .75rem;
+    max-width: 24rem;
+    overflow-wrap: anywhere;
+  }
+  .studio-data th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    white-space: nowrap;
+    background: var(--subtle);
+    border-bottom: 1px solid var(--line);
+    font-weight: 600;
+  }
+  .studio-data tr + tr td { border-top: 1px solid var(--line); }
+  .studio-data tbody tr:is(:hover, :focus-within) { background: var(--subtle); }
+  .studio-data td:has([data-studio-edit]) { white-space: nowrap; }
+  .studio-data td .studio-button { margin: .125rem .25rem .125rem 0; padding: .4rem .625rem; }
+  .studio-data [data-studio-sort] {
+    border: none;
+    padding: .25rem 0;
+    color: var(--accent);
+    background: transparent;
+    &:hover { text-decoration: underline; }
+  }
+  .studio-editor, .studio-field { display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr); }
+  .studio-editor > button { justify-self: start; }
+  .studio-field { gap: .375rem; font-weight: 500; }
+  .studio-filter, .studio-field input, .studio-editor :is(select, textarea), .studio-cell-editor :is(select, textarea),
+  .studio-new-column :is(input:not([type="checkbox"]), select) {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    border: 1px solid var(--line);
+    border-radius: .5rem;
+    background: var(--surface);
+    color: var(--ink);
+    padding: .625rem;
+    font-size: .875rem;
+    font-weight: 400;
+  }
+  .studio-filter { margin-block: .625rem; }
+  .studio-card :is(button, input, textarea, select, a, .studio-scroll):focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .studio-cell-editor { min-width: 0; border: 1px solid var(--line); border-radius: .5rem; padding: .875rem; }
+  .studio-cell-editor legend { padding-inline: .25rem; font-weight: 600; overflow-wrap: anywhere; }
+  .studio-cell-editor legend small { color: var(--muted); font-weight: 400; }
+  .studio-cell-editor textarea { margin-top: .5rem; }
+  #studio-sql {
+    padding: 1rem;
+    background: var(--subtle);
+    font: 400 .875rem/1.6 ui-monospace, monospace;
+    tab-size: 2;
+    resize: vertical;
+  }
+  #studio-sql-result:not(:empty) { margin-top: 1rem; }
+  #studio-sql-result p { padding: .75rem; }
+  .studio-new-column {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+    gap: .5rem;
+    padding: .75rem 0;
+    margin-bottom: .75rem;
+    border-bottom: 1px solid var(--line);
+    font-size: .8125rem;
+  }
+  #studio-notice:not(:empty) { margin-bottom: 1rem; }
+  .studio-error {
+    padding: .75rem;
+    margin-bottom: .75rem;
+    border-radius: .5rem;
+    background: color-mix(in srgb, var(--danger) 8%, var(--surface));
+    color: var(--danger);
+    font-size: .875rem;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 48rem) {
+    .studio-layout { grid-template-columns: minmax(0, 1fr); }
+    .studio-card { padding: 1rem; }
+    .studio-sidebar { position: static; max-height: clamp(11rem, 34dvh, 20rem); }
+    .studio-button { min-height: 2.5rem; }
+  }
+  @container (max-width: 26rem) {
+    .studio-tabs .studio-button { padding-inline: .375rem; flex: auto; }
+    .studio-toolbar > div:last-child { width: 100%; }
+    .studio-toolbar > div:last-child > button { flex: auto; }
+  }
+}

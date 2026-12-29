@@ -1,5 +1,4 @@
 import { databaseWorkspace, formatStorage } from "/database-studio.js";
-import { navIcon } from "/nav-icons.js";
 import { mailPanel } from "/mail.js";
 import { workspaceTools } from "/workspace.js";
 import { features } from "/features.js";
@@ -25,7 +24,7 @@ let me,
   csrf = "",
   pending = false;
 const studioRender=databaseWorkspace({api,esc,modal,toast});
-const tools4 = workspaceTools({api,esc,glyph,toast,getCurrent:()=>current,getMe:()=>me});
+const tools4 = workspaceTools({api,esc,glyph,toast,modal,getCurrent:()=>current,getMe:()=>me});
 const pages = {
   mcp: ["AI connections · MCP", "Connect Claude, ChatGPT and compatible clients securely.", "terminal"],
   "login-security": ["Panel login security", "Basic bot challenges and persistent login limits.", "shield-check"],
@@ -38,7 +37,7 @@ const pages = {
   editor: ["File editor", "Edit your workspace files with conflict protection.", "file-text"],
   ide: ["Workspace IDE", "Code, install extensions, and manage Git in your browser.", "folder-code"],
   runtimes: ["Runtime versions", "Choose the language version for each application.", "boxes"],
-  updates: ["Panel updates", "Manage automatic updates from stable GitHub releases.", "settings"],
+  updates: ["Panel updates", "Check the configured release channel and manage automatic installation.", "refresh-cw"],
   docs: [
     "Documentation",
     "Guides for building, operating, and automating your workspace.",
@@ -87,12 +86,12 @@ const pages = {
 
   home: [
     "Overview",
-    "Everything you need to build, deploy, and keep things running.",
+    "",
     "layout-dashboard",
   ],
   apps: [
     "Applications",
-    "A home for websites, Telegram bots, APIs, and background workers.",
+    "Manage websites, APIs, bots and background workers.",
     "boxes",
   ],
   domains: [
@@ -170,32 +169,39 @@ async function api(path, method = "GET", body) {
     .json()
     .catch(() => ({ error: "Unexpected server response" }));
   if (!response.ok) {
-    if (response.status === 401 && path !== "/login") showLogin();
+    if (response.status === 401 && !["/login", "/login-challenge"].includes(path)) showLogin();
     throw new Error(data.error || "Request failed");
   }
   return data;
 }
 function toast(message) {
   const t = $("#toast");
-  t.textContent = message;
+  if (!me) return;
+  $("span", t).textContent = message;
   t.hidden = false;
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), 5000);
+  toast.timer = setTimeout(() => (t.hidden = true), 8000);
 }
+$("#toast button").onclick = () => ($("#toast").hidden = true);
 function showLogin() {
   live.stop();
+  me = null;
   ++renderEpoch;
   routeController?.abort();
   routeController = null;
-  resources = {};
-  userList = [];
   csrf = "";
-  $("#dialog").close();
+  userList = [];
+  resources = {};
+  finishTour?.();
+  closeMenu();
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   $("#dialog-fields").replaceChildren();
   $("#content").replaceChildren();
-  me = null;
+  $("#toast").hidden = true;
+  document.title = "Sign in · CGPanel";
   $("#panel").hidden = true;
   $("#login-screen").hidden = false;
+  $("#login [name=username]").focus();
   loginChallenge().catch(e=>$("#login-error").textContent=e.message);
 }
 async function loginChallenge(){const config=await api('/login-challenge');$('#login-challenge').innerHTML=config.enabled?`<label class="grid gap-2 text-xs">${esc(config.question)}<input name="answer" required inputmode="numeric" autocomplete="off" class="rounded-lg border border-slate-200 p-3"><input type="hidden" name="challenge" value="${esc(config.nonce)}"></label>`:'';}
@@ -205,14 +211,17 @@ async function boot() {
     csrf = me.csrf;
     live.start(me.id, showLogin);
     $("#username").textContent = me.username;
+    $("#account-role").textContent = me.role === "admin" ? "Administrator" : "Tenant";
     $("#avatar").textContent = me.username[0].toUpperCase();
     $("#login-screen").hidden = true;
     $("#panel").hidden = false;
     nav();
     await render();
-    if(current==="home"&&!localStorage.getItem("cgp-tour-v5-"+me.id)) startTour();
   } catch (e) {
-    showLogin();
+    if ($("#login-screen").hidden) {
+      showLogin();
+      $("#login-error").textContent = e.message;
+    }
   }
 }
 $("#login").addEventListener("submit", async (e) => {
@@ -231,49 +240,154 @@ $("#login").addEventListener("submit", async (e) => {
     b.disabled = false;
   }
 });
-function nav() {
-  const keys = [
-    "home",
-    "apps",
-    "domains",
-    "databases",
-    "database-studio",
-    "mcp",
-    "dns",
-    "files",
-    "ide",
-    "services", "mail", "runtimes",
-    "terminal",
-    "program-logs",
-    "schedules",
-    "backup-center",
-    "monitoring",
-    "analytics",
-    "certificates",
-    "integrations",
-    "egress",
-    "jobs",
-    "protection",
-    "captcha",
-    "security",
-    ...(me.role === "admin" ? ["users", "blocks", "admin-api", "updates", "login-security"] : []),
-    "audit",
-    "docs",
-  ];
-  $("#nav").innerHTML = keys
-    .map(
-      (k, i) =>
-        `<a href="#${k}" data-nav="${k}" class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-[12px] text-emerald-50/50 transition motion-reduce:transition-none hover:bg-white/5 hover:text-white [&.active]:bg-mint/10 [&.active]:text-mint ${i === 9 ? "nav-group mt-5 border-t border-white/10 pt-5" : ""}"><span class="nav-icon">${navIcon(k)}</span>${pages[k][0]}</a>`,
-    )
-    .join("");
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+let savedTheme;
+try {
+  savedTheme = localStorage.getItem("cgp-theme");
+} catch { /* Storage can be disabled by the browser. */ }
+function applyTheme() {
+  const dark = savedTheme === "dark" || (savedTheme !== "light" && systemTheme.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  $('meta[name="theme-color"]').content = dark ? "#10171d" : "#f7f8fa";
+  for (const button of document.querySelectorAll("[data-theme-toggle]")) {
+    button.title = dark ? "Use light theme" : "Use dark theme";
+    button.setAttribute("aria-label", button.title);
+    button.innerHTML = glyph(dark ? "sun" : "moon", "size-5");
+    button.onclick = () => {
+      savedTheme = dark ? "light" : "dark";
+      try { localStorage.setItem("cgp-theme", savedTheme); } catch { /* Session only. */ }
+      applyTheme();
+    };
+  }
 }
-window.addEventListener("hashchange", () => {
-  if (me) render();
-});
-$("#mobile-menu").onclick = () => $(".sidebar").classList.toggle("open");
-$("#account-menu").onclick = () => {
-  location.hash = "settings";
+applyTheme();
+systemTheme.addEventListener("change", applyTheme);
+for (const node of document.querySelectorAll("[data-icon]")) {
+  node.innerHTML = glyph(node.dataset.icon, "size-[18px]");
+}
+
+const groups = [
+  ["Hosting", ["apps", "domains", "dns", "certificates", "databases", "database-studio", "mail"]],
+  ["Development", ["files", "ide", "terminal", "program-logs", "runtimes", "services", "mcp"]],
+  ["Operations", ["monitoring", "analytics", "jobs", "schedules", "backup-center", "backups", "integrations", "audit"]],
+  ["Security", ["security", "protection", "captcha", "egress"]],
+  ["Administration", ["users", "updates", "blocks", "login-security", "admin-api"]],
+];
+const aliases = {
+  apps: "deploy web sites worker",
+  databases: "mariadb mysql postgres",
+  "database-studio": "sql tables import export",
+  certificates: "ssl tls lets encrypt",
+  services: "ftp ftps sftp ssh",
+  ide: "code server git",
+  settings: "logout sign out mfa password",
+  users: "permissions budgets limits",
+  updates: "apt release upgrade",
 };
+const sectionIcon = {
+  services: "server", mail: "mail", mcp: "bot", ide: "code-xml",
+  "database-studio": "table", analytics: "chart", docs: "book",
+  egress: "arrow-up-right", "admin-api": "command", jobs: "play",
+  protection: "lock-keyhole", "login-security": "key-round",
+  integrations: "network", runtimes: "cpu", "backup-center": "hard-drive",
+};
+const pageIcon = key => glyph(sectionIcon[key] || pages[key][2], "size-[18px] shrink-0");
+function nav() {
+  const link = key => `<a href="#${key}" data-nav="${key}">${pageIcon(key)}${pages[key][0]}</a>`;
+  const sections = groups.filter(([name]) => name !== "Administration" || me.role === "admin");
+  $("#nav").innerHTML = link("home") + sections.map(([name, keys], index) =>
+    `<details ${index < 2 ? "open" : ""}><summary>${name}${glyph("chevron-right","size-3.5")}</summary>
+      ${keys.map(link).join("")}</details>`
+  ).join("");
+}
+const desktop = matchMedia("(min-width: 1024px)");
+function closeMenu() {
+  const wasOpen = $("#sidebar").classList.contains("open");
+  $("#sidebar").classList.remove("open");
+  $("#mobile-menu").setAttribute("aria-expanded", "false");
+  $("#menu-shade").hidden = true;
+  $(".panel-body").inert = false;
+  $("#sidebar").inert = !desktop.matches;
+  if (wasOpen && !desktop.matches) $("#mobile-menu").focus();
+}
+desktop.addEventListener("change", closeMenu);
+$("#mobile-menu").onclick = () => {
+  $("#sidebar").inert = false;
+  $("#sidebar").classList.add("open");
+  $("#mobile-menu").setAttribute("aria-expanded", "true");
+  $("#menu-shade").hidden = false;
+  $(".panel-body").inert = true;
+  $("#close-menu").focus();
+};
+$("#menu-shade").onclick = $("#close-menu").onclick = closeMenu;
+$("#sidebar").addEventListener("click", event => {
+  if (event.target.closest("a, [data-help-tour]")) closeMenu();
+});
+$(".skip-link").onclick = event => {
+  event.preventDefault();
+  $("#page-title").focus();
+};
+
+const picker = $("#tool-picker");
+const query = $("#tool-query");
+function findTools() {
+  const terms = query.value.trim().toLowerCase().split(/\s+/);
+  const tools = [...document.querySelectorAll("[data-nav]")].map(link => link.dataset.nav);
+  tools.push("settings");
+  const matches = tools.filter(key => {
+    const words = [key, pages[key][0], aliases[key], pages[key][1]].join(" ").toLowerCase();
+    return terms.every(term => words.includes(term));
+  });
+  $("#tool-results").innerHTML = matches.map(key =>
+    `<a href="#${key}">${pageIcon(key)}${pages[key][0]}${glyph("arrow-right", "size-4")}</a>`
+  ).join("");
+  $("#tool-results").scrollTop = 0;
+  $("#tool-count").textContent = matches.length
+    ? `${matches.length} ${matches.length === 1 ? "tool" : "tools"} · ↑ ↓ to move · Enter to open`
+    : "No tools found. Try another search.";
+}
+query.oninput = findTools;
+$("#search-tools").onclick = () => {
+  closeMenu();
+  query.value = "";
+  findTools();
+  picker.showModal();
+  query.focus();
+};
+$("#close-picker").onclick = () => picker.close();
+$("#tool-results").onclick = event => {
+  if (event.target.closest("a")) picker.close();
+};
+picker.addEventListener("keydown", event => {
+  const links = [...$("#tool-results").querySelectorAll("a")];
+  if (event.key === "Enter" && event.target === query) {
+    event.preventDefault();
+    links[0]?.click();
+  } else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+    event.preventDefault();
+    const index = links.indexOf(event.target);
+    const next = event.key === "ArrowDown" ? index + 1 : (index === -1 ? links.length - 1 : index - 1);
+    (links[next] || query).focus();
+  }
+});
+document.addEventListener("keydown", event => {
+  if (!me || event.defaultPrevented || $("dialog[open]")) return;
+  if (event.key === "Escape") closeMenu();
+  if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey) && !event.altKey &&
+      !event.target.closest("textarea, input, [contenteditable]")) {
+    event.preventDefault();
+    finishTour?.();
+    $("#search-tools").click();
+  }
+});
+window.addEventListener("hashchange", () => {
+  if (!me) return;
+  finishTour?.();
+  picker.close();
+  render();
+  window.scrollTo(0, 0);
+  $("#page-title").focus({preventScroll: true});
+});
 async function load(kind) {
   resources[kind] = await api("/resources/" + kind);
   return resources[kind];
@@ -284,23 +398,27 @@ async function render() {
   routeController?.abort();
   routeController = new AbortController();
   current = location.hash.slice(1).split("?")[0] || "home";
-  if (!pages[current]) current = "home";
-  $(".sidebar").classList.remove("open");
-  document
-    .querySelectorAll("[data-nav]")
-    .forEach((a) => a.classList.toggle("active", a.dataset.nav === current));
+  if (!Object.hasOwn(pages, current)) current = "home";
+  closeMenu();
+  for (const link of document.querySelectorAll("[data-nav]")) {
+    if (link.dataset.nav === current) {
+      link.setAttribute("aria-current", "page");
+      const group = link.closest("details");
+      if (group) group.open = true;
+      if (desktop.matches) link.scrollIntoView({block: "nearest"});
+    } else link.removeAttribute("aria-current");
+  }
   const [title, description] = pages[current];
+  document.title = title + " · CGPanel";
   document.querySelector('#app-help')?.remove();
   if(current==='apps'){const help=document.createElement('button');help.id='app-help';help.dataset.helpApp='';help.className='mt-3 rounded-lg border border-emerald-200 bg-white/60 px-3 py-2 text-xs text-emerald-700';help.textContent='What is an application?';$('#page-description').after(help)}
   $("#page-title").textContent = title;
   $("#breadcrumb").textContent = title;
   $("#page-description").textContent = description;
-  $("#page-eyebrow").textContent =
-    current === "home"
-      ? "YOUR HOSTING WORKSPACE"
-      : me.role === "admin"
-        ? "SERVER ADMINISTRATION"
-        : "YOUR WORKSPACE";
+  $("#overview-date").hidden = current !== "home";
+  $("#overview-date").textContent = new Date().toLocaleDateString(undefined, {
+    weekday: "short", month: "short", day: "numeric", year: "numeric",
+  });
   const action = $("#page-action");
   action.hidden = ![
     "apps",
@@ -312,17 +430,15 @@ async function render() {
     "users",
     "blocks",
   ].includes(current);
-  action.innerHTML =
-    (current === "apps"
-      ? '<img class="size-5 object-contain" src="/assets/deploy.png" alt="">'
-      : glyph("plus", "size-4")) +
+  action.innerHTML = glyph("plus", "size-4") +
     (current === "users"
       ? "Add user"
       : current === "blocks"
         ? "Block IP"
         : "Create");
+  $("#content").setAttribute("aria-busy", "true");
   $("#content").innerHTML =
-    '<div class="busy flex min-h-72 items-center justify-center text-xs text-slate-400">Loading your workspace…</div>';
+    '<div class="busy" role="status"><span class="sr-only">Loading…</span><i></i><i></i><i></i></div>';
   try {
     if (me.role === "admin" && !userList.length) userList = await api("/users");
     if (epoch !== renderEpoch) return;
@@ -358,7 +474,23 @@ async function render() {
   } catch (e) {
     if (epoch !== renderEpoch || e.name === "AbortError") return;
     $("#content").innerHTML =
-      `<div class="info-box mb-5 rounded-xl border px-5 py-4 text-xs leading-6 warning-box border-amber-200/60 bg-amber-50/60 text-amber-900/65">${esc(e.message)}</div>`;
+      `<section class="load-error" role="alert"><h2>Couldn’t load ${esc(title)}</h2>
+        <p>${esc(e.message)}</p><button class="secondary" id="retry-page">${glyph("refresh-cw", "size-4")}Retry</button></section>`;
+    $("#retry-page").onclick = () => render();
+  } finally {
+    if (epoch === renderEpoch) {
+      $("#content").removeAttribute("aria-busy");
+      for (const table of document.querySelectorAll(".table-wrap .data-table")) {
+        const headings = [...table.querySelectorAll("thead th")];
+        if (!headings.length) continue;
+        for (const row of table.querySelectorAll("tbody tr")) {
+          [...row.cells].forEach((cell, index) => {
+            cell.dataset.label = headings[index]?.textContent || "";
+          });
+        }
+        table.classList.add("stackable");
+      }
+    }
   }
 }
 const allocations = allocationControls({api, esc, modal, ownerName, getMe: () => me, toast, render, glyph});
@@ -466,14 +598,16 @@ async function protectionPage(){
   $('#protection-domain').onchange=e=>{sessionStorage.setItem('cgp-protection-domain',e.target.value);protectionPage().catch(e=>toast(e.message))};
   $('#protection-form').onsubmit=async e=>{e.preventDefault();const button=e.target.querySelector('button');button.disabled=true;try{const form=Object.fromEntries(new FormData(e.target));const next={...config,...form};delete next.secret_set;if(current==='protection'){next.requests_per_second=Number(form.requests_per_second);next.connections=Number(form.connections);next.sitemap=!!form.sitemap;next.sitemap_auto=!!form.sitemap_auto;next.sitemap_paths=(form.sitemap_paths||'').split('\n').map(s=>s.trim()).filter(Boolean)}await api('/v5/protection/'+domain.id,'POST',next);$('#protection-result').textContent='Protection saved. Existing visitor passes have been revoked.'}catch(error){toast(error.message)}finally{button.disabled=false}};
 }
+let finishTour;
 function startTour(){
-  document.querySelector('#cgp-tour')?.remove();
+  finishTour?.();
   const steps=[['home','Your overview','Start here to see your applications, domains, and available tools.'],['apps','What is an application?','An application is an isolated workspace with files, a language runtime, and a startup command. A website, API, Telegram bot, or background worker each runs as an application. Domains connect visitors to a web application.'],['domains','Connect a domain','Add an assigned domain and choose the web application it should serve. Point your DNS records at this server or configure your CDN.'],['files','Manage your files','Browse folders, upload your website, and open text files in a separate editor tab. Deleted files move to Trash.'],['ide','Your development workspace','Open code-server to edit your project, use Git, install editor extensions, and run interactive commands.'],['schedules','Automate tasks','Create scheduled commands. The timing helper previews upcoming runs; Run command now executes your command immediately.'],['backup-center','Protect your work','Create full backups and keep an off-site copy. Review the archive and destination before restoring.'],['monitoring','Keep an eye on your site','Check availability and connect Telegram alerts. Analytics needs the tracker installed on your website.']];
   const guidance={databases:'Create a MySQL or PostgreSQL database, copy its credentials into your application, and restrict external access to the IPs or networks that need it.',dns:'Manage DNS records when this server is authoritative. If Cloudflare hosts your DNS, apply records there or export the zone.',services:'Enable SFTP or encrypted FTPS for an application, set allowed source networks, and rotate its transfer password.',mail:'Create domain mailboxes and manage passwords and quotas. Your administrator must configure the mail hostname, trusted certificate and public DNS first.',runtimes:'Choose a runtime track or an available official image tag. Switching briefly restarts the application; test code and dependencies before discarding the previous runtime.',terminal:'Run application commands with live output. Tab completes installed commands, arrow keys recall history, and clear resets the display. Use the IDE for interactive programs.','program-logs':'Select an application to watch its stdout and stderr. Configure your framework to write errors there so hidden failures appear here.',analytics:'Install the generated tracker to see page views, estimated unique IPs and click hotspots. Privacy settings can reduce what is collected.',certificates:'Issue and renew HTTPS certificates, choose HTTP or DNS verification, and export records for your CDN provider.',integrations:'Connect backup storage, Telegram alerts, DNS providers or SOCKS5 proxies. Secrets stay private and can be replaced later.',egress:'Route an application through a SOCKS5 gateway. Applying the change restarts the application; administrators can lock its proxy policy.',jobs:'Check queued and running operations here. A queued backup, certificate or IDE installation is not finished until its job succeeds.',protection:'Start the WAF in detection mode, inspect traffic and then enable blocking. Set per-IP request limits and optional crawler or sitemap policies.',captcha:'Choose local arithmetic verification, Cloudflare Turnstile, hCaptcha or reCAPTCHA. Site-wide verification can affect API clients and webhooks.',security:'Review the available isolation, access and traffic protections, and understand their operating limits.',users:'Create accounts, assign permitted domains and set RAM, CPU and workspace disk budgets. Disabling an account revokes its access.',blocks:'Block an individual IP or CIDR range. Read the displayed first and last address to avoid blocking your own management network.','admin-api':'Create scoped expiring administrator tokens and explore endpoint examples. Store each token privately; it is shown only once.',updates:'Control automatic stable-release updates, check for a release or apply one manually. Background jobs must finish before an update starts.',audit:'Review account and provisioning changes to investigate unexpected activity.',docs:'Read the bundled user guides, mail setup instructions and administrator API reference.'};
   for(const link of document.querySelectorAll('[data-nav]')){const key=link.dataset.nav;if(!steps.some(s=>s[0]===key)&&pages[key])steps.push([key,pages[key][0],guidance[key]||pages[key][1]]);}
   steps.push(['settings','Your account','Open the account menu to change your password, configure authenticator MFA, save recovery codes, or sign out.']);
   let step=0,highlight=null;const card=document.createElement('section');card.id='cgp-tour';card.setAttribute('role','dialog');card.setAttribute('aria-label','Workspace guide');card.className='fixed bottom-5 left-5 right-5 z-50 rounded-2xl border border-white/80 bg-white/95 p-6 shadow-2xl backdrop-blur-xl motion-safe:animate-enter md:bottom-auto md:left-72 md:right-auto md:top-24 md:w-96';document.body.append(card);
-  const end=()=>{highlight?.classList.remove('ring-2','ring-emerald-400');localStorage.setItem('cgp-tour-v5-'+me.id,'done');card.remove();document.removeEventListener('keydown',keys)};
+  const end=()=>{highlight?.classList.remove('ring-2','ring-emerald-400');card.remove();document.removeEventListener('keydown',keys);finishTour=null};
+  finishTour=end;
   const draw=()=>{highlight?.classList.remove('ring-2','ring-emerald-400');const [page,title,description]=steps[step];highlight=page==='settings'?document.querySelector('#account-menu'):document.querySelector('[data-nav="'+page+'"]');highlight?.classList.add('ring-2','ring-emerald-400');highlight?.scrollIntoView({block:'nearest'});card.innerHTML='<p class="text-xs font-medium text-emerald-700">WORKSPACE GUIDE · '+(step+1)+' / '+steps.length+'</p><h2 class="mt-3 text-lg font-semibold">'+esc(title)+'</h2><p class="mt-3 text-sm leading-6 text-slate-600">'+esc(description)+'</p><div class="mt-5 flex items-center gap-3"><button data-tour="skip" class="mr-auto text-xs text-slate-500">Close guide</button><button data-tour="back" class="rounded-lg border border-slate-200 px-3 py-2 text-xs" '+(step?'':'disabled')+'>Back</button><button data-tour="next" class="rounded-lg bg-forest px-4 py-2 text-xs text-white">'+(step===steps.length-1?'Finish':'Next')+'</button></div>';card.querySelector('[data-tour="skip"]').onclick=end;card.querySelector('[data-tour="back"]').onclick=()=>{step--;draw()};card.querySelector('[data-tour="next"]').onclick=()=>{if(++step===steps.length)end();else draw()};card.querySelector('[data-tour="next"]').focus()};
   const keys=e=>{if(e.key==='Escape'){end();return}if(e.key==='Tab'){const buttons=[...card.querySelectorAll('button:not(:disabled)')];if(e.shiftKey&&document.activeElement===buttons[0]){e.preventDefault();buttons.at(-1).focus()}else if(!e.shiftKey&&document.activeElement===buttons.at(-1)){e.preventDefault();buttons[0].focus()}}};document.addEventListener('keydown',keys);draw();
 }
@@ -767,6 +901,7 @@ function modal(title, fields, submit, handler) {
   $("#dialog-fields").innerHTML = fields;
   $("#dialog-error").textContent = "";
   $("#dialog-submit").textContent = submit;
+  $("#dialog-submit").classList.toggle("destructive", /^(delete|drop|erase|purge|remove|empty|revoke)/i.test(submit));
   $("#dialog-submit").hidden = !handler;
   $("#dialog-submit").disabled = false;
   $("#cancel-dialog").textContent = handler ? "Cancel" : "Close";
@@ -780,6 +915,7 @@ function modal(title, fields, submit, handler) {
       await handler(Object.fromEntries(new FormData(e.target)));
     } catch (e) {
       $("#dialog-error").textContent = e.message;
+      $("#dialog-error").scrollIntoView({block: "nearest"});
     } finally {
       b.disabled = false;
     }
@@ -801,7 +937,12 @@ function modal(title, fields, submit, handler) {
     const budgetTarget = $("#create-budget");
     if (budgetTarget) allocations.watchBudget(budgetTarget, $('#dialog-fields [name="owner"]'));
     $("#dialog").showModal();
+    $("#dialog").scrollTop = 0;
+    $("#dialog-fields :is(input:not([type=hidden]), select, textarea):enabled")?.focus({preventScroll: true});
 }
+$("#dialog").oncancel = event => {
+  if ($("#dialog-submit").disabled) event.preventDefault();
+};
 $("#close-dialog").onclick = $("#cancel-dialog").onclick = () => {
   if (!$("#dialog-submit").disabled) $("#dialog").close();
 };
