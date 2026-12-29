@@ -87,7 +87,7 @@ def exercise(repository):
     # Keep the published archive key and the CI signing key scoped to separate
     # sources. CI never needs the archive's private signing material.
     base = f"http://127.0.0.1:{repository.server_port}"
-    sources.write_text(f"deb [signed-by=/project/deploy/cgpanel-archive-keyring.gpg] {base}/baseline ./\n")
+    sources.write_text(f"deb [signed-by=/project/tests/fixtures/legacy-cgpanel.gpg] {base}/baseline ./\n")
     config = fixture / "apt.conf"
     # apt-get sanitizes PATH before invoking maintainer scripts. Keep the
     # offline container's service adapters visible inside real dpkg as well.

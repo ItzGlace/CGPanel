@@ -28,7 +28,7 @@ jobs:
         run: |
           set +x
           if [[ -z "$ARCHIVE_KEY" ]]; then
-            echo "::error::APT_SIGNING_KEY is missing. Restore the original archive secret as described in docs/APT-PUBLICATION.md, then retry the failed job."
+            echo "::error::APT_SIGNING_KEY is missing. Restore the 2026 archive secret as described in docs/APT-PUBLICATION.md, then retry the failed job."
             exit 1
           fi
       - uses: actions/checkout@v4
@@ -71,8 +71,8 @@ jobs:
           mkdir package
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir package \
             --pattern "$package" --pattern "CGPanel-$TAG-linux-x86_64.tar.gz" --pattern SHA256SUMS
-          git fetch --depth=1 --no-tags origin refs/heads/apt:refs/remotes/origin/apt
-          git worktree add --detach "$APT_DIR" refs/remotes/origin/apt
+          git fetch --depth=1 --no-tags origin refs/heads/apt-2026:refs/remotes/origin/apt-2026
+          git worktree add --detach "$APT_DIR" refs/remotes/origin/apt-2026
           python3 scripts/verify_apt_publication.py prepare "$APT_DIR" "$TAG" "$LATEST" "$CHECKSUMS"
       - name: Sign with the pinned identity
         env:
@@ -85,13 +85,13 @@ jobs:
           export GNUPGHOME
           trap 'gpgconf --kill all || true; rm -rf -- "$GNUPGHOME"' EXIT
           if ! printf '%s' "$ARCHIVE_KEY" | gpg --batch --import >/dev/null 2>&1; then
-            echo "::error::Cannot import APT_SIGNING_KEY. Supply the original armored secret key."
+            echo "::error::Cannot import APT_SIGNING_KEY. Supply the 2026 armored secret key."
             exit 1
           fi
           unset ARCHIVE_KEY
-          expected=A1CFE2796A8924B3D02562BA81BA83CC10B12E2F
+          expected=E3E2321D9DDC01B16A83BC5E0479ACA028E592B6
           actual=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr" {print $10}')
-          [[ "$actual" == "$expected" ]] || { echo "::error::Expected only the original CGPanel secret signing key"; exit 1; }
+          [[ "$actual" == "$expected" ]] || { echo "::error::Expected only the 2026 CGPanel secret signing key"; exit 1; }
           python3 scripts/build_apt_repository.py "package/cgpanel_${TAG#v}_amd64.deb" "$APT_DIR" --key "$expected"
       - name: Verify and fast-forward the signed repository
         run: |
@@ -102,7 +102,7 @@ jobs:
           git config user.email 'releases@users.noreply.github.com'
           git add "cgpanel_${TAG#v}_amd64.deb" Packages Packages.gz Release Release.gpg InRelease cgpanel-archive-keyring.gpg
           git diff --cached --quiet || git commit -m "Publish signed CGPanel $TAG"
-          git push origin HEAD:refs/heads/apt
+          git push origin HEAD:refs/heads/apt-2026
       - name: Verify the public APT candidate and package download
         run: python3 scripts/verify_apt_publication.py public "$APT_DIR" "$TAG"
       - name: Promote the verified release

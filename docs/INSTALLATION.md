@@ -8,14 +8,16 @@ curl -fsSL https://raw.githubusercontent.com/ItzGlace/CGPanel/main/install.sh -o
 
 This downloads prebuilt binaries; Rust/Node build tools are not required on the host. The bootstrap verifies the archive key fingerprint and APT verifies repository signatures and package hashes. It never uses `trusted=yes` or disables signature checking. Initial administrator credentials are saved in `/root/cgpanel-initial-admin.txt` if generated. Configure a trusted panel certificate before general use.
 
-To register the signed repository manually:
+Existing installations using the old archive need a [one-time migration](APT-PUBLICATION.md#one-time-migration).
+
+To register the signed repository manually, verify the fingerprint before installing the key.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ItzGlace/CGPanel/apt/cgpanel-archive-keyring.gpg -o /tmp/cgpanel-key.gpg
+curl -fsSL https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026/cgpanel-archive-keyring.gpg -o /tmp/cgpanel-key.gpg
 gpg --show-keys --with-fingerprint /tmp/cgpanel-key.gpg
-# Check fingerprint: A1CF E279 6A89 24B3 D025 62BA 81BA 83CC 10B1 2E2F
+# Check fingerprint: E3E2 321D 9DDC 01B1 6A83 BC5E 0479 ACA0 28E5 92B6
 sudo install -m 0644 /tmp/cgpanel-key.gpg /usr/share/keyrings/cgpanel-archive-keyring.gpg
-echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg] https://raw.githubusercontent.com/ItzGlace/CGPanel/apt ./' | sudo tee /etc/apt/sources.list.d/cgpanel.list
+echo 'deb [arch=amd64 signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg] https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026 ./' | sudo tee /etc/apt/sources.list.d/cgpanel.list
 sudo apt-get -o APT::Update::Error-Mode=any update
 sudo apt install cgpanel
 # Only for a fresh, dedicated host:

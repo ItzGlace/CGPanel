@@ -10,9 +10,9 @@ import sys
 import tempfile
 import time
 
-FINGERPRINT = "A1CFE2796A8924B3D02562BA81BA83CC10B12E2F"
+FINGERPRINT = "E3E2321D9DDC01B16A83BC5E0479ACA028E592B6"
 KEY = Path(__file__).resolve().parents[1] / "deploy/cgpanel-archive-keyring.gpg"
-PUBLIC = "https://raw.githubusercontent.com/ItzGlace/CGPanel/apt"
+PUBLIC = "https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026"
 
 
 def require(ok, message):
@@ -48,7 +48,7 @@ def assets(folder, tag, checksum):
 
 def check_signed(repo):
     """Verify both signatures with the bootstrap key and follow the hash chain."""
-    require((repo / KEY.name).read_bytes() == KEY.read_bytes(), "Archive public key changed")
+    require((repo / "cgpanel-archive-keyring.gpg").read_bytes() == KEY.read_bytes(), "Archive public key changed")
     fields = subprocess.check_output(
         ["gpg", "--batch", "--with-colons", "--show-keys", KEY], text=True).splitlines()
     require([line.split(":")[9] for line in fields if line.startswith("fpr:")] == [FINGERPRINT],

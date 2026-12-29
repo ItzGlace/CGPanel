@@ -34,6 +34,8 @@ For APT, require the marker `apt`, a fully configured package matching the activ
 
 ## Signed APT installations, including 0.7.2
 
+The archive signing key changed in December 2026. Follow the [one-time migration](APT-PUBLICATION.md#one-time-migration) before checking for updates. The previous channel remains available at its last signed version.
+
 Proceed only when [v0.8.0](https://github.com/ItzGlace/CGPanel/releases/tag/v0.8.0) is published and the repository serves it. These commands target **0.8.0** specifically. Stop on any error, hold, unexpected origin or version mismatch. If the archive is behind, the maintainer must [repair publication](APT-PUBLICATION.md).
 
 ```bash
@@ -45,7 +47,7 @@ apt-cache policy cgpanel
 sudo apt-get --simulate install --only-upgrade --no-remove cgpanel=0.8.0
 ```
 
-Require the key fingerprint `A1CFE2796A8924B3D02562BA81BA83CC10B12E2F`. Check the source uses `signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg` and `https://raw.githubusercontent.com/ItzGlace/CGPanel/apt ./`. Confirm the candidate is 0.8.0 from that source and the simulation contains only expected changes. Keep signature verification enabled. In the maintenance window, run the following command once and review the confirmation.
+Require the key fingerprint `E3E2321D9DDC01B16A83BC5E0479ACA028E592B6`. Check the source uses `signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg` and `https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026 ./`. Confirm the candidate is 0.8.0 from that source and the simulation contains only expected changes. Keep signature verification enabled. In the maintenance window, run the following command once and review the confirmation.
 
 ```bash
 sudo apt-get -o DPkg::Lock::Timeout=120 install --only-upgrade --no-remove cgpanel=0.8.0

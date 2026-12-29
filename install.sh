@@ -28,12 +28,12 @@ PY
  cg_stage=$(mktemp -d /tmp/cgpanel-install.XXXXXXXX)
  chmod 0700 "$cg_stage"
  trap 'rm -rf -- "${cg_stage:-}"' EXIT
- curl --proto '=https' --tlsv1.2 --fail --show-error --location --retry 2 --max-time 120 https://raw.githubusercontent.com/ItzGlace/CGPanel/apt/cgpanel-archive-keyring.gpg -o "$cg_stage/key.gpg"
+ curl --proto '=https' --tlsv1.2 --fail --show-error --location --retry 2 --max-time 120 https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026/cgpanel-archive-keyring.gpg -o "$cg_stage/key.gpg"
  local cg_fingerprints
  cg_fingerprints=$(gpg --homedir "$cg_stage" --batch --show-keys --with-colons "$cg_stage/key.gpg" | awk -F: '$1=="fpr" {print $10}')
- [[ $cg_fingerprints == A1CFE2796A8924B3D02562BA81BA83CC10B12E2F ]] || { echo 'Archive key fingerprint mismatch; installation refused.' >&2; return 1; }
+ [[ $cg_fingerprints == E3E2321D9DDC01B16A83BC5E0479ACA028E592B6 ]] || { echo 'Archive key fingerprint mismatch; installation refused.' >&2; return 1; }
  install -m 0644 "$cg_stage/key.gpg" /usr/share/keyrings/cgpanel-archive-keyring.gpg
- printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg] https://raw.githubusercontent.com/ItzGlace/CGPanel/apt ./' > /etc/apt/sources.list.d/cgpanel.list
+ printf '%s\n' 'deb [arch=amd64 signed-by=/usr/share/keyrings/cgpanel-archive-keyring.gpg] https://raw.githubusercontent.com/ItzGlace/CGPanel/apt-2026 ./' > /etc/apt/sources.list.d/cgpanel.list
  printf '%s\n' 'postfix postfix/main_mailer_type select Local only' 'postfix postfix/mailname string localhost' | debconf-set-selections
  timeout 1200 apt-get "${cg_apt_options[@]}" update
  timeout 2400 apt-get "${cg_apt_options[@]}" install -y cgpanel
