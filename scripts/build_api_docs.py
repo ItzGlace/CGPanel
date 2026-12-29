@@ -12,6 +12,7 @@ I = {'type': 'integer'}
 B = {'type': 'boolean'}
 O = {'type': 'object', 'additionalProperties': True}
 IDS = {'type': 'array', 'items': S}
+def nullable(schema): return {**schema, 'nullable': True}
 def enum(*items): return {'type': 'string', 'enum': list(items)}
 def obj(properties, required=()):
     return {'type': 'object', 'properties': properties, 'required': list(required)} if required else {'type': 'object', 'properties': properties}
@@ -19,6 +20,11 @@ def ref(name): return {'$ref': '#/components/schemas/' + name}
 def array(schema): return {'type': 'array', 'items': schema}
 def query(name, description, schema=S): return {'name': name, 'in': 'query', 'description': description, 'schema': schema}
 
+job_summary = {
+    'id': S, 'owner': S, 'kind': S, 'target': S,
+    'status': enum('queued', 'running', 'succeeded', 'failed', 'interrupted'),
+    'created': I, 'started': nullable(I), 'finished': nullable(I),
+}
 schemas = {
     'Error': obj({'error': S}, ['error']),
     'Login': obj({'username': S, 'password': {'type': 'string', 'format': 'password'}}, ['username', 'password']),
@@ -33,24 +39,46 @@ schemas = {
     'Identity': obj({'id': S, 'username': S, 'role': enum('admin', 'user'), 'csrf': {'type': 'string', 'description': 'Empty for bearer authentication.'}}),
     'System': obj({'version': S, 'counts': O, 'events': array(O), 'host': O}),
     'UpdateStatus': obj({
-        'installed': S, 'channel': enum('apt', 'github', 'unknown'), 'config': obj({'enabled': B, 'valid': B}),
+        'installed': S, 'repository': S, 'channel': enum('apt', 'github', 'unknown'), 'config': obj({'enabled': B, 'valid': B}),
         'status': obj({'state': S, 'channel': S, 'installed': S, 'available': S,
-                       'checked_at': I, 'updated_at': I, 'stage': S,
+                       'started_at': I, 'checked_at': I, 'updated_at': I, 'stage': S,
                        'progress': {'type': 'integer', 'minimum': 0, 'maximum': 100},
                        'error': S, 'release_url': S, 'release_notes': S}),
     }),
+    'LiveJob': obj({
+        **job_summary,
+        'deployment_name': {**nullable(S), 'description': 'Deployment name when available. Null for other jobs.'},
+        'stage': {**nullable(S), 'description': 'Current broker stage. Omitted when no active deployment stage is available.'},
+    }, [*job_summary, 'deployment_name']),
+    'HostMetrics': obj({
+        'sampled_at': I, 'cpu_percent': nullable({'type': 'number'}),
+        'load_average': {**nullable(array({'type': 'number'})), 'minItems': 3, 'maxItems': 3},
+        'memory_used_bytes': nullable(I), 'memory_total_bytes': nullable(I),
+        'disk_used_bytes': nullable(I), 'disk_total_bytes': nullable(I),
+        'network_rx_bps': {**nullable({'type': 'number'}), 'description': 'Received bytes per second.'},
+        'network_tx_bps': {**nullable({'type': 'number'}), 'description': 'Transmitted bytes per second.'},
+        'uptime_seconds': nullable(I), 'services': array(obj({'name': S, 'status': S})), 'alerts': IDS,
+    }),
+    'ApplicationMetrics': obj({
+        'id': S, 'name': S, 'status': S, 'memory_bytes': nullable(I), 'memory_limit_bytes': I,
+        'memory_max_bytes': nullable(I), 'memory_high_bytes': nullable(I), 'swap_max_bytes': nullable(I),
+        'cpu_percent': {**nullable({'type': 'number'}), 'description': 'Percentage of allocated CPU quota.'},
+        'cpu_millis': I, 'cpu_quota_millis': nullable(I),
+        'pids': nullable(I), 'pids_limit': I, 'pids_max': nullable(I),
+        'oom_kills': nullable(I), 'oom_killed': nullable(B), 'limits_enforced': nullable(B), 'alerts': IDS,
+    }, ['id', 'name', 'status']),
     'LiveSnapshot': obj({
         'type': enum('snapshot'), 'sampled_at': I, 'user_id': S,
-        'metrics': obj({'host': O, 'applications': array(O)}),
-        'jobs': array(ref('Job')), 'updates': ref('UpdateStatus'),
-        'logs': obj({'app_id': S, 'output': S}),
-        'alerts': array(obj({'id': S, 'kind': S, 'message': S})),
+        'metrics': obj({'host': ref('HostMetrics'), 'applications': {**array(ref('ApplicationMetrics')), 'maxItems': 128}}, ['applications']),
+        'jobs': {**array(ref('LiveJob')), 'maxItems': 100}, 'updates': ref('UpdateStatus'),
+        'logs': obj({'app_id': S, 'output': S}, ['app_id', 'output']),
+        'alerts': {**array(obj({'id': S, 'kind': S, 'message': S})), 'maxItems': 32},
         'errors': {'type': 'object', 'additionalProperties': S},
-    }, ['type', 'sampled_at']),
+    }, ['type', 'sampled_at', 'user_id']),
     'Cron': obj({'schedule': S, 'timezone': S}, ['schedule']),
     'Monitor': obj({'enabled': B, 'scheme': enum('http', 'https'), 'path': S, 'interval': I, 'telegram_id': S, 'email_from':S, 'email_to':S, 'security':B, 'request_threshold':I, 'analytics': B, 'automatic_tracking': B, 'clicks': B, 'retention_days': I}, ['scheme', 'path']),
     'BackupPlan': obj({'app_id': S, 'database_ids': IDS, 'destinations': IDS, 'schedule': S, 'timezone': S, 'quiesce': B, 'retention': I, 'enabled': B}, ['app_id', 'schedule']),
-    'Job': obj({'id': S, 'owner': S, 'kind': S, 'target': S, 'status': enum('queued', 'running', 'succeeded', 'failed', 'interrupted'), 'result': O, 'error': S, 'created': I, 'started': {'type': 'integer', 'nullable': True}, 'finished': {'type': 'integer', 'nullable': True}}),
+    'Job': obj({**job_summary, 'result': O, 'error': S}),
     'Queued': obj({'id': S, 'status': {'type': 'string', 'enum': ['queued']}}),
 }
 budget_fields = {
@@ -136,15 +164,15 @@ endpoint('/api/admin/tokens','post','Create administrator API token','Administra
 endpoint('/api/admin/tokens/{id}','delete','Revoke own API token','Administration','Administrator session and CSRF only. Idempotent for an existing own token. Does not cancel in-flight requests or queued jobs.',session=True)
 endpoint('/api/admin/openapi.json','get','Download OpenAPI contract','Administration','Administrator only. Same contract checked into docs/openapi.json.')
 endpoint('/api/docs','get','List accessible documentation','Documentation','Tenant guides for all signed-in users; additional API/operations guides for administrators.',response=array(obj({'slug':S,'title':S})))
-endpoint('/api/docs/{slug}','get','Read bundled guide','Documentation','Known slugs: getting-started, features; admin only: operations, api, reference. Returns sanitized HTML and original Markdown.',response=obj({'slug':S,'title':S,'html':S,'markdown':S}))
+endpoint('/api/docs/{slug}','get','Read bundled guide','Documentation','Use GET /api/docs for available slugs. Only administrators can access installation, operations, isolation, live, api and reference. Returns sanitized HTML and original Markdown.',response=obj({'slug':S,'title':S,'html':S,'markdown':S}))
 endpoint('/api/overview','get','Workspace overview','Resources','Own counts/events for tenants; all counts/events and host health for administrators.',response=ref('System'))
-endpoint('/api/live','get','Open a live session','Live','Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.',session=True)
+endpoint('/api/live','get','Open a live session','Live','Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. Administrators can read /api/docs/live for frame formats and limits.',session=True)
 live=paths['/api/live']['get']
 del live['responses']['200']
 live['responses']['101']={'description':'Switching Protocols. Receives subscribed snapshots and control frames.'}
 live['x-websocket-snapshot']=ref('LiveSnapshot')
 endpoint('/api/live/snapshot','get','Read a live snapshot','Live',
-         'Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.',
+         'Browser session only. Every snapshot includes user_id and sampled_at (Unix seconds). Requested topics can include partial data with details under errors. Live jobs contain a nullable deployment_name and an optional stage. Job payloads, results and raw errors are excluded. Host metrics and update details require an administrator. Application logs require access to the specified application.',
          parameters=[{**query('topics','Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.'), 'required': True},query('app_id','Owned application ID for logs.')],
          response=ref('LiveSnapshot'),session=True)
 endpoint('/api/users','get','List accounts','Accounts','Administrator only. Includes disabled accounts; no password hashes.',response=array(ref('User')))

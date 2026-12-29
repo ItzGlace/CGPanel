@@ -554,7 +554,7 @@ Success response schema:
 
 ## GET /api/docs/{slug}
 
-Read bundled guide. Known slugs: getting-started, features; admin only: operations, api, reference. Returns sanitized HTML and original Markdown.
+Read bundled guide. Use GET /api/docs for available slugs. Only administrators can access installation, operations, isolation, live, api and reference. Returns sanitized HTML and original Markdown.
 
 - `slug` (path): Opaque path value.
 
@@ -604,14 +604,14 @@ Success response schema:
 
 ## GET /api/live
 
-Open a live session. Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.
+Open a live session. Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. Administrators can read /api/docs/live for frame formats and limits.
 
 
 HTTP 101 Switching Protocols. Snapshot frames follow the `LiveSnapshot` schema.
 
 ## GET /api/live/snapshot
 
-Read a live snapshot. Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.
+Read a live snapshot. Browser session only. Every snapshot includes user_id and sampled_at (Unix seconds). Requested topics can include partial data with details under errors. Live jobs contain a nullable deployment_name and an optional stage. Job payloads, results and raw errors are excluded. Host metrics and update details require an administrator. Application logs require access to the specified application.
 
 - `topics` (query): Comma-separated topic names. Use metrics, jobs, updates, logs and alerts.
 - `app_id` (query): Owned application ID for logs.

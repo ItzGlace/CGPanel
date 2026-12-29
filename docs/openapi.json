@@ -1053,7 +1053,7 @@
         "tags": [
           "Documentation"
         ],
-        "description": "Known slugs: getting-started, features; admin only: operations, api, reference. Returns sanitized HTML and original Markdown.",
+        "description": "Use GET /api/docs for available slugs. Only administrators can access installation, operations, isolation, live, api and reference. Returns sanitized HTML and original Markdown.",
         "security": [
           {
             "AdminBearer": []
@@ -1157,7 +1157,7 @@
         "tags": [
           "Live"
         ],
-        "description": "Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. See the live guide for frame formats and limits.",
+        "description": "Same-origin WebSocket upgrade with a browser session. Send the session CSRF value on console commands. No credentials in URLs. Administrators can read /api/docs/live for frame formats and limits.",
         "security": [
           {
             "SessionCookie": []
@@ -1190,7 +1190,7 @@
         "tags": [
           "Live"
         ],
-        "description": "Browser session only. The response includes requested, authorized topics. Host metrics and update details require an administrator. Application logs require access to the specified application.",
+        "description": "Browser session only. Every snapshot includes user_id and sampled_at (Unix seconds). Requested topics can include partial data with details under errors. Live jobs contain a nullable deployment_name and an optional stage. Job payloads, results and raw errors are excluded. Host metrics and update details require an administrator. Application logs require access to the specified application.",
         "security": [
           {
             "SessionCookie": []
@@ -5338,6 +5338,9 @@
           "installed": {
             "type": "string"
           },
+          "repository": {
+            "type": "string"
+          },
           "channel": {
             "type": "string",
             "enum": [
@@ -5372,6 +5375,9 @@
               "available": {
                 "type": "string"
               },
+              "started_at": {
+                "type": "integer"
+              },
               "checked_at": {
                 "type": "integer"
               },
@@ -5399,6 +5405,215 @@
           }
         }
       },
+      "LiveJob": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "created": {
+            "type": "integer"
+          },
+          "started": {
+            "type": "integer",
+            "nullable": true
+          },
+          "finished": {
+            "type": "integer",
+            "nullable": true
+          },
+          "deployment_name": {
+            "type": "string",
+            "nullable": true,
+            "description": "Deployment name when available. Null for other jobs."
+          },
+          "stage": {
+            "type": "string",
+            "nullable": true,
+            "description": "Current broker stage. Omitted when no active deployment stage is available."
+          }
+        },
+        "required": [
+          "id",
+          "owner",
+          "kind",
+          "target",
+          "status",
+          "created",
+          "started",
+          "finished",
+          "deployment_name"
+        ]
+      },
+      "HostMetrics": {
+        "type": "object",
+        "properties": {
+          "sampled_at": {
+            "type": "integer"
+          },
+          "cpu_percent": {
+            "type": "number",
+            "nullable": true
+          },
+          "load_average": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "nullable": true,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "memory_used_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "memory_total_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "disk_used_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "disk_total_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "network_rx_bps": {
+            "type": "number",
+            "nullable": true,
+            "description": "Received bytes per second."
+          },
+          "network_tx_bps": {
+            "type": "number",
+            "nullable": true,
+            "description": "Transmitted bytes per second."
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "nullable": true
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ApplicationMetrics": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "memory_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "memory_limit_bytes": {
+            "type": "integer"
+          },
+          "memory_max_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "memory_high_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "swap_max_bytes": {
+            "type": "integer",
+            "nullable": true
+          },
+          "cpu_percent": {
+            "type": "number",
+            "nullable": true,
+            "description": "Percentage of allocated CPU quota."
+          },
+          "cpu_millis": {
+            "type": "integer"
+          },
+          "cpu_quota_millis": {
+            "type": "integer",
+            "nullable": true
+          },
+          "pids": {
+            "type": "integer",
+            "nullable": true
+          },
+          "pids_limit": {
+            "type": "integer"
+          },
+          "pids_max": {
+            "type": "integer",
+            "nullable": true
+          },
+          "oom_kills": {
+            "type": "integer",
+            "nullable": true
+          },
+          "oom_killed": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "limits_enforced": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "alerts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status"
+        ]
+      },
       "LiveSnapshot": {
         "type": "object",
         "properties": {
@@ -5418,23 +5633,26 @@
             "type": "object",
             "properties": {
               "host": {
-                "type": "object",
-                "additionalProperties": true
+                "$ref": "#/components/schemas/HostMetrics"
               },
               "applications": {
                 "type": "array",
                 "items": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
+                  "$ref": "#/components/schemas/ApplicationMetrics"
+                },
+                "maxItems": 128
               }
-            }
+            },
+            "required": [
+              "applications"
+            ]
           },
           "jobs": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Job"
-            }
+              "$ref": "#/components/schemas/LiveJob"
+            },
+            "maxItems": 100
           },
           "updates": {
             "$ref": "#/components/schemas/UpdateStatus"
@@ -5448,7 +5666,11 @@
               "output": {
                 "type": "string"
               }
-            }
+            },
+            "required": [
+              "app_id",
+              "output"
+            ]
           },
           "alerts": {
             "type": "array",
@@ -5465,7 +5687,8 @@
                   "type": "string"
                 }
               }
-            }
+            },
+            "maxItems": 32
           },
           "errors": {
             "type": "object",
@@ -5476,7 +5699,8 @@
         },
         "required": [
           "type",
-          "sampled_at"
+          "sampled_at",
+          "user_id"
         ]
       },
       "Cron": {
@@ -5609,13 +5833,6 @@
               "interrupted"
             ]
           },
-          "result": {
-            "type": "object",
-            "additionalProperties": true
-          },
-          "error": {
-            "type": "string"
-          },
           "created": {
             "type": "integer"
           },
@@ -5626,6 +5843,13 @@
           "finished": {
             "type": "integer",
             "nullable": true
+          },
+          "result": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "error": {
+            "type": "string"
           }
         }
       },

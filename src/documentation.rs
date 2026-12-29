@@ -20,6 +20,18 @@ const DOCS: &[(&str, &str, &str, bool)] = &[
         true,
     ),
     (
+        "isolation",
+        "Workload isolation and recovery",
+        include_str!("../docs/ISOLATION.md"),
+        true,
+    ),
+    (
+        "live",
+        "Live data and console sessions",
+        include_str!("../docs/LIVE.md"),
+        true,
+    ),
+    (
         "release-v6",
         "AI clients, Database Studio and performance",
         include_str!("../docs/V0.6-GUIDE.md"),

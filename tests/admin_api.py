@@ -51,6 +51,14 @@ def validate_contract(spec):
             if path in ('/api/live','/api/live/snapshot'):
                 assert op['security']==[{'SessionCookie':[]}]
     assert len(operation_ids)==len(set(operation_ids))==85
+    schemas=spec['components']['schemas']
+    snapshot=schemas['LiveSnapshot']
+    assert set(snapshot['required'])=={'type','sampled_at','user_id'}
+    assert snapshot['properties']['jobs']['items']=={'$ref':'#/components/schemas/LiveJob'}
+    job=schemas['LiveJob']
+    assert 'deployment_name' in job['required'] and job['properties']['deployment_name']['nullable']
+    assert 'stage' in job['properties'] and 'stage' not in job['required']
+    assert not {'result','error','payload'}.intersection(job['properties'])
     def walk(value):
         if isinstance(value,dict):
             if '$ref' in value:
@@ -92,9 +100,12 @@ def main():
                 tenant.call('/api/admin/openapi.json',status=403)
                 tenant.call('/api/admin/tokens',status=403)
                 tenant.call('/api/admin/tokens','POST',{'name':'denied'},status=403)
-                tenant.call('/api/docs/api',status=403)
-                assert len(tenant.call('/api/docs'))==7
-                assert len(admin.call('/api/docs'))==11
+                tenant_docs={article['slug'] for article in tenant.call('/api/docs')}
+                admin_docs={article['slug'] for article in admin.call('/api/docs')}
+                assert len(tenant_docs)==7 and len(admin_docs)==13
+                assert admin_docs-tenant_docs=={'api','installation','isolation','live','operations','reference'}
+                for slug in admin_docs-tenant_docs:
+                    tenant.call('/api/docs/'+slug,status=403)
                 tenant.call('/api/v4/updates',status=403)
                 tenant.call('/api/v4/updates','POST',{'action':'apply'},status=403)
                 admin.call('/api/v4/updates','POST',{'action':'check'},status=403,csrf=False)
