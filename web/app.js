@@ -331,7 +331,7 @@ async function render() {
     else if (current === "mcp") await mcpPage();
     else if (current === "login-security") await loginSecurityPage();
     else if (current === "database-studio") await databaseStudio();
-    else if (current === "security") security();
+    else if (current === "security") await security();
     else if (current === "audit") await auditPage();
     else if (["files","editor","ide","runtimes","updates"].includes(current)) await tools4.render(current);
     else if (current === "terminal") await workspace(current);
@@ -596,7 +596,51 @@ function ownerName(id) {
   );
 }
 function empty(kind) {
-  return `<div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs empty flex flex-col items-center px-5 py-16 text-center [&_h3]:mb-2 [&_h3]:text-lg [&_h3]:font-medium [&_p]:mb-6 [&_p]:text-sm [&_p]:text-slate-400"><div class="empty-icon mb-5 flex size-20 items-center justify-center rounded-3xl border border-emerald-100 bg-emerald-50 text-emerald-500/60">${glyph(pages[kind][2], "size-10")}</div><h3>Your ${pages[kind][0].toLowerCase()} start here</h3><p>Create your first item to get started.</p><button class="primary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-forest px-4 py-2.5 text-xs font-medium text-white transition motion-reduce:transition-none hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-50" data-create>＋ Create ${kind === "backups" ? "backup" : kind === "dns" ? "record" : kind.replace(/s$/, "")}</button></div>`;
+  const [label,help,action] = {
+    apps: ["No applications yet", "Start a website, API or background worker in an isolated workspace.", "Create application"],
+    domains: me.role === "admin"
+      ? ["No domains yet", "Assign a hostname to an account and connect it to an application or the welcome page.", "Assign domain"]
+      : ["No assigned domains", "Ask your administrator to assign a domain before adding subdomains."],
+    databases: ["No databases yet", "Create a MariaDB or PostgreSQL database. Save the credentials when they appear.", "Create database"],
+    dns: ["No DNS records", "Add a record for an assigned domain and publish it on this nameserver.", "Add record"],
+    schedules: ["No scheduled tasks", "Choose an application and a time zone to run recurring commands.", "Schedule task"],
+    backups: ["No snapshots yet", "Create a local snapshot of your application files before making changes.", "Create snapshot"],
+    blocks: ["No addresses blocked", "Add an IP address or CIDR range to deny access at the firewall.", "Block IP"],
+  }[kind];
+  return `<div class="card page-empty">
+    ${glyph(pages[kind][2], "size-6")}
+    <h3>${label}</h3><p>${help}</p>
+    ${action ? `<button class="primary" data-create="${kind}">${glyph("plus","size-4")}${action}</button>` : ""}
+  </div>`;
+}
+
+// Match only information already visible to the current account.
+function filterRows(table, label) {
+  const list = [...table.tBodies[0].rows];
+  const container = table.parentElement;
+  container.classList.add("resource-table");
+  container.insertAdjacentHTML("beforebegin", `<div class="resource-tools">
+    <input type="search" aria-label="Filter ${esc(label)}" placeholder="Filter ${esc(label)}">
+    <span role="status"></span>
+  </div>`);
+  const tools = container.previousElementSibling;
+  const headings = [...table.tHead.rows[0].cells].map(cell => cell.textContent);
+  for (const row of list) {
+    [...row.cells].forEach((cell, i) => cell.dataset.label = headings[i]);
+  }
+  const search = tools.querySelector("input");
+  function apply() {
+    const query = search.value.trim().toLowerCase();
+    let matches = 0;
+    for (const row of list) {
+      row.hidden = ![...row.cells].some(cell => !cell.querySelector(".table-actions") && cell.textContent.toLowerCase().includes(query));
+      if (!row.hidden) matches++;
+    }
+    tools.querySelector("span").textContent = matches ? `${matches} of ${list.length}` : "No matches";
+    container.hidden = !matches;
+  }
+  search.oninput = apply;
+  apply();
 }
 async function resourcePage(kind) {
   const rows = await load(kind);
@@ -606,12 +650,18 @@ async function resourcePage(kind) {
     else $("#content").innerHTML = empty(kind);
     return;
   }
+  const applicationNames = new Map();
+  if (rows.length && ["domains", "schedules"].includes(kind)) {
+    const applications = await api("/resources/apps").catch(() => []);
+    if (current !== kind) return;
+    for (const app of applications) applicationNames.set(app.id, app.name);
+  }
   if(kind==='domains') {const parent=r=>rows.filter(p=>p.owner===r.owner&&r.name.endsWith('.'+p.name)).sort((a,b)=>a.name.length-b.name.length)[0];rows.sort((a,b)=>(parent(a)?.name||a.name).localeCompare(parent(b)?.name||b.name)||a.name.length-b.name.length);for(const row of rows)row.parent=parent(row)?.name;}
   const notices = {
     domains:
       "Administrators assign a domain to an account. Tenants can then create subdomains within their assigned domains. Point DNS to this server before requesting a certificate.",
     databases:
-      "Credentials are shown once at creation. External database connections require an exact IP allowlist and TLS. For local applications, use an approved reachable address or an SSH tunnel; container localhost is separate from host localhost.",
+      "Save credentials when creating a database. Remote access requires TLS and an allowed IP or CIDR. Within a container, localhost points to that container.",
     dns: "Changes update the local authoritative DNS service. Delegate your domain at its registrar to use this server’s nameserver, including glue records when needed.",
     backups:
       "Backups contain application files. Database dumps, off-server copies, and automatic retention are not included. Restoring stops and restarts the linked application.",
@@ -624,7 +674,8 @@ async function resourcePage(kind) {
     ? `<div class="info-box mb-5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-5 py-4 text-xs leading-6 text-emerald-900/65">${notices[kind]}</div>`
     : "";
   if (!rows.length) {
-    $("#content").innerHTML = html + empty(kind);
+    if (kind === "domains" && me.role !== "admin") $("#page-action").hidden = true;
+    $("#content").innerHTML = empty(kind);
     return;
   }
   const cols = {
@@ -643,7 +694,7 @@ async function resourcePage(kind) {
       if (kind === "domains") {
         cells = [
           `<b>${r.parent?"↳ ":""}${esc(r.name)}</b><small>${r.parent?"Subdomain of "+esc(r.parent):"Assigned domain"}</small>`,
-          esc(d.app_id?.slice(0, 12) || "Welcome page"),
+          esc(applicationNames.get(d.app_id) || d.app_id?.slice(0, 12) || "Welcome page"),
           esc(ownerName(r.owner)),
         ];
         actions = [["tls", "Enable HTTPS"]];
@@ -668,7 +719,7 @@ async function resourcePage(kind) {
         cells = [
           esc(r.name),
           esc(d.schedule) + " · " + esc(d.timezone || "UTC"),
-          esc(d.app_id?.slice(0, 12)),
+          esc(applicationNames.get(d.app_id) || d.app_id?.slice(0, 12)),
         ];
         actions = [["status", "Run history"], ["test-cron", "Run now"]];
       }
@@ -687,6 +738,7 @@ async function resourcePage(kind) {
     })
     .join("")}</tbody></table></div>`;
   $("#content").innerHTML = html;
+  if (kind !== "apps") filterRows($("#content table"), pages[kind][0].toLowerCase());
   if(kind==='databases'){
     const content=$('#content');const queue=[...rows];
     const worker=async()=>{while(queue.length){const r=queue.shift(),el=content.querySelector('[data-database-size="'+r.id+'"]');try{const value=await api('/databases/'+r.id+'/size');if(!el?.isConnected)return;el.textContent=formatStorage(value.bytes);el.title=Number(value.bytes).toLocaleString()+' bytes'+(value.estimated?' · engine estimate':' · includes database overhead');}catch(error){if(el?.isConnected){el.textContent='Unavailable';el.title=error.message;}}}};
@@ -758,7 +810,10 @@ async function create(kind = current) {
     let fields = "";
     if (me.role === "admin") userList = await api("/users");
     if (["domains", "schedules", "backups"].includes(kind)) await load("apps");
-    if (kind === "dns") await load("domains");
+    if (kind === "dns" && !(await load("domains")).length)
+      throw new Error("Assign a domain in Domains before creating a DNS record.");
+    if (["schedules", "backups"].includes(kind) && !resources.apps.length)
+      throw new Error("Create an application before configuring its tasks or snapshots.");
     const apps = () =>
       resources.apps.map((a) => [a.id, `${a.name} (${ownerName(a.owner)})`]);
     if (kind === "users") {
@@ -1074,8 +1129,26 @@ async function workspace(mode) {
     };
     return;
   }
-  $("#content").innerHTML =
-    `<div class="info-box mb-5 rounded-xl border border-emerald-100 bg-emerald-50/60 px-5 py-4 text-xs leading-6 text-emerald-900/65">${mode === "terminal" ? "Commands run as UID 1000 inside your rootless application container. Use pip --user, npm, Maven/Gradle, or Cargo in /workspace. Host root access and system package installation are unavailable. Each command has a 25-second limit; output streams live. Use Tab to complete installed commands, ↑/↓ for history, and clear or Ctrl+L to clear the display. Interactive programs can run in the Workspace IDE terminal." : "Files are read and written through the application container. Relative paths stay inside the container; edits are limited to 256 KiB per file. The application must be running."}</div><div class="toolbar mb-5 flex flex-wrap items-center gap-3 [&_input]:min-w-0 [&_input]:flex-1 [&_input]:rounded-lg [&_input]:border [&_input]:border-slate-200 [&_input]:bg-white [&_input]:px-4 [&_input]:py-2.5 [&_input]:text-xs [&_select]:rounded-lg [&_select]:border [&_select]:border-slate-200 [&_select]:bg-white [&_select]:px-4 [&_select]:py-2.5 [&_select]:text-xs"><select id="app-picker" aria-label="Application">${apps.map((a) => `<option value="${a.id}">${esc(a.name)} · ${esc(a.data.runtime)}</option>`).join("")}</select>${mode === "files" ? '<button class="secondary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-600 transition motion-reduce:transition-none hover:border-emerald-200 hover:bg-emerald-50/50 disabled:opacity-50" id="list-files">List files</button><input id="file-path" placeholder="Relative path, e.g. main.py" aria-label="Relative file path"><button class="secondary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-600 transition motion-reduce:transition-none hover:border-emerald-200 hover:bg-emerald-50/50 disabled:opacity-50" id="read-file">Open</button><button class="primary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-forest px-4 py-2.5 text-xs font-medium text-white transition motion-reduce:transition-none hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-50" id="write-file">Save</button>' : ""}</div>${mode === "terminal" ? '<div class="terminal mb-5 overflow-hidden rounded-xl border border-slate-700 bg-[#122820] text-emerald-100/80 [&_pre]:min-h-80 [&_pre]:max-h-[520px] [&_pre]:overflow-auto [&_pre]:whitespace-pre-wrap [&_pre]:break-words [&_pre]:p-6 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-7"><div class="terminal-bar flex justify-between gap-3 border-b border-white/10 px-5 py-3.5 text-[10px] text-emerald-100/40"><span>CGPanel command console</span><span>UNPRIVILEGED · /workspace</span></div><pre id="terminal-output">Choose an application and enter a command.\nTry: id, ls -la, python --version\n</pre><form class="command-line flex items-center gap-3 border-t border-white/10 p-4 text-mint [&_input]:min-w-0 [&_input]:flex-1 [&_input]:bg-transparent [&_input]:font-mono [&_input]:text-xs [&_input]:text-emerald-50 [&_input]:outline-none" id="command-form"><span>❯</span><input id="command" autocomplete="off" spellcheck="false" placeholder="Enter command…" aria-label="Command"><button class="primary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-forest px-4 py-2.5 text-xs font-medium text-white transition motion-reduce:transition-none hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-50">Run ↵</button></form></div>' : '<div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs"><textarea id="file-editor" class="editor min-h-96 w-full border-0 bg-[#122820] p-6 font-mono text-xs leading-7 text-emerald-100/85 outline-none" spellcheck="false" aria-label="File editor" placeholder="Open a file or enter a relative path and save a new file."></textarea></div><pre id="file-list" class="secret-result overflow-auto whitespace-pre-wrap break-all rounded-xl border border-slate-200 bg-slate-50 p-5 font-mono text-xs leading-7" hidden></pre>'}`;
+  $("#content").innerHTML = `
+    <div class="console-tools">
+      <label>Application
+        <select id="app-picker" aria-label="Application">${apps.map((a) =>
+          `<option value="${a.id}">${esc(a.name)} · ${esc(a.data.runtime)}</option>`
+        ).join("")}</select>
+      </label>
+      <a href="#ide">Interactive terminal in Workspace IDE ${glyph("arrow-up-right","size-4")}</a>
+    </div>
+    <div class="terminal">
+      <div class="terminal-bar"><span>${glyph("terminal","size-4")} Command console</span><span>UID 1000 · /workspace</span></div>
+      <pre id="terminal-output" tabindex="0" aria-label="Command output">Choose an application and enter a command.\nTry id, ls -la or python --version.\n</pre>
+      <form class="command-line" id="command-form">
+        <span aria-hidden="true">❯</span>
+        <input id="command" autocomplete="off" spellcheck="false" placeholder="Enter command…" aria-label="Command">
+        <button class="primary">Run ↵</button>
+      </form>
+    </div>
+    <p class="terminal-help"><kbd>Tab</kbd> Complete suggestion &nbsp; <kbd>↑ ↓</kbd> History &nbsp; <kbd>Ctrl L</kbd> Clear</p>
+    <p class="terminal-help">Commands run inside the selected container for up to 25 seconds. Install packages in /workspace with pip --user, npm, Maven, Gradle or Cargo. Host root access and system package installation are unavailable.</p>`;
   const picker = $("#app-picker");
   const saved = sessionStorage.getItem("cg-app");
   if (apps.some((a) => a.id === saved)) picker.value = saved;
@@ -1086,7 +1159,7 @@ async function workspace(mode) {
     const wrap=document.createElement('div');wrap.className='relative min-w-0 flex-1';field.replaceWith(wrap);wrap.append(hint,field);field.classList.add('relative','w-full');
     const suggestion=()=>{const value=field.value;return value&&!/\s/.test(value)?commands.find(x=>x.startsWith(value)&&x!==value)||'':''};
     field.addEventListener('input',()=>{hint.textContent=suggestion()});
-    field.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();const next=suggestion();if(next)field.value=next+' ';hint.textContent=''}
+    field.addEventListener('keydown',e=>{if(e.key==='Tab'&&!e.shiftKey&&suggestion()){e.preventDefault();field.value=suggestion()+' ';hint.textContent=''}
       if(e.ctrlKey&&e.key.toLowerCase()==='l'){e.preventDefault();$('#terminal-output').textContent=''}
       if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();historyAt=Math.max(0,Math.min(history.length,historyAt+(e.key==='ArrowUp'?-1:1)));field.value=history[historyAt]||'';hint.textContent=''}
       if(e.key==='Enter'&&field.value.trim()){history.push(field.value);if(history.length>100)history.shift();historyAt=history.length;hint.textContent=''}
@@ -1213,41 +1286,56 @@ function editUser(id) {
   );
   $("[name=enabled]", $("#dialog")).value = u.enabled ? "true" : "false";
 }
-function security() {
-  const features = [
-    [
-      "Tenant isolation",
-      "Separate Linux identities and rootless Podman containers. No container has host root, added capabilities, or the host container socket.",
-    ],
-    [
-      "Application limits",
-      "Admin account budgets govern application RAM, CPU and workspace disk allocations. Enforced workspace volumes prevent writes beyond their capacity; legacy workspaces can be migrated in Applications.",
-    ],
-    [
-      "Web traffic controls",
-      "Configure request limits, connection limits and OWASP CRS detection or blocking in Website protection. Review rejected requests before tightening policies.",
-    ],
-    [
-      "Account protection",
-      "Authenticator MFA and one-use recovery codes, Argon2id passwords, expiring HttpOnly sessions, CSRF checks, login throttling and IP/CIDR filters.",
-    ],
-    [
-      "Database boundaries",
-      "Separate database credentials and permissions. Remote database traffic requires TLS and IP/CIDR rules. MySQL IPv6 networks require individual addresses.",
-    ],
-    [
-      "Administrative audit",
-      "Provisioning operations and account changes are recorded. SSH brute-force controls are supplied by Fail2ban.",
-    ],
+async function security() {
+  const items = [
+    ["protection", "Website protection", "Set request and connection limits, review rejections and configure OWASP CRS detection or blocking."],
+    ["captcha", "Visitor verification", "Choose a local challenge or an external provider for public websites."],
+    ["apps", "Application limits", "Assign CPU and RAM within each account budget. Check workspace disk enforcement for older applications."],
+    ["databases", "Database access", "Review remote IP and CIDR rules. Remote traffic requires TLS and database-specific credentials."],
+    ["mail", "Mail hosting", "Review mail ports, mailbox quotas and domain DNS records."],
+    ["audit", "Activity log", "Review account changes and recent provisioning operations."],
   ];
-  $("#content").innerHTML =
-    `<div class="info-box mb-5 rounded-xl border px-5 py-4 text-xs leading-6 warning-box border-amber-200/60 bg-amber-50/60 text-amber-900/65">This community alpha has not undergone an independent security audit. Host controls cannot absorb a flood that saturates the server’s network link; arrange upstream DDoS protection with your provider. Use Website protection for WAF and crawler policies, CAPTCHA for verification, Account settings for MFA, and Mail hosting for protected SMTP/IMAP accounts.</div><div class="grid-two grid items-start gap-5 lg:grid-cols-2"><section class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs"><div class="card-head flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_small]:text-[9px] [&_small]:font-medium [&_small]:tracking-wider [&_small]:text-slate-400"><h3>Implemented protections</h3><small>CONFIGURATION SUMMARY</small></div>${features.map(([name, detail]) => `<div class="feature-item flex items-start gap-3 border-b border-slate-100 px-5 py-4 last:border-b-0 [&_strong]:text-xs [&_strong]:font-medium [&_p]:mt-1.5 [&_p]:text-[11px] [&_p]:leading-6 [&_p]:text-slate-400"><span class="feature-check mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-emerald-50 text-[10px] text-emerald-600">✓</span><div><strong>${name}</strong><p>${detail}</p></div></div>`).join("")}</section><section><div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs aside-card p-5 [&_h3]:mb-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_p]:mb-4 [&_p]:text-xs [&_p]:text-slate-400"><h3>Security boundaries</h3><p>Tenant commands run inside their own containers. A separate Rust broker performs a fixed set of host operations over a local Unix socket.</p><p>The broker is trusted infrastructure. Keep it updated and restrict host SSH access to administrators.</p><a class="secondary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-medium text-slate-600 transition motion-reduce:transition-none hover:border-emerald-200 hover:bg-emerald-50/50 disabled:opacity-50" href="#audit">Review activity →</a></div><div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs aside-card p-5 [&_h3]:mb-4 [&_h3]:text-[12px] [&_h3]:font-semibold [&_p]:mb-4 [&_p]:text-xs [&_p]:text-slate-400"><h3>Access management</h3><p>Apply source IP rules to tenant panel logins and to each database independently.</p><a class="primary inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-forest px-4 py-2.5 text-xs font-medium text-white transition motion-reduce:transition-none hover:bg-emerald-900 disabled:cursor-wait disabled:opacity-50" href="#${me.role === "admin" ? "users" : "settings"}">Manage accounts →</a></div></section></div>`;
+  if (me.role === "admin") items.push(
+    ["login-security", "Login security", "Configure panel challenges and login limits."],
+    ["users", "Account access", "Set source IP restrictions and suspend accounts."],
+    ["blocks", "IP blocklist", "Manage firewall rules for individual IPs and networks."],
+  );
+  $("#content").innerHTML = `<section class="security-account">
+    <div><h2>Two-factor authentication</h2><p id="security-mfa" role="status">Checking your account…</p></div>
+    <a href="#settings">Account settings ${glyph("arrow-up-right", "size-4")}</a>
+  </section>
+  <div class="security-links">${items.map(([key,title,help]) =>
+    `<a href="#${key}">${glyph(pages[key][2])}<div><h3>${title}</h3><p>${help}</p></div>${glyph("arrow-up-right","size-4")}</a>`
+  ).join("")}</div>
+  <details class="feature-guidance"><summary>How CGPanel isolates workloads</summary>
+    <p>Rootless Podman containers run under separate tenant identities. A trusted broker handles privileged operations over a local Unix socket. Restrict host SSH access to administrators and keep the broker updated.</p>
+    <p>CGPanel hashes passwords with Argon2id and protects expiring sessions with HttpOnly cookies, CSRF checks and login throttling.</p>
+  </details>
+  <p class="security-note">This alpha has not undergone an independent security audit. Arrange upstream DDoS protection with your provider for attacks that saturate the server’s network link.</p>`;
+  const target = $("#security-mfa");
+  try {
+    const mfa = await api("/v5/mfa");
+    target.textContent = mfa.enabled
+      ? `Enabled · ${mfa.recovery_codes_remaining} recovery codes left`
+      : "Off. Add an authenticator app to protect your account.";
+  } catch (error) {
+    target.textContent = "Unable to check your account. " + error.message;
+  }
 }
 async function auditPage() {
   const d = await api("/overview");
-  if (current !== "home") return;
-  $("#content").innerHTML =
-    `<div class="card mb-5 overflow-hidden rounded-xl border border-slate-200/70 bg-white shadow-xs table-wrap overflow-x-auto"><table class="data-table w-full border-collapse whitespace-nowrap text-left [&_th]:bg-slate-50/70 [&_th]:px-5 [&_th]:py-3.5 [&_th]:text-[9px] [&_th]:font-medium [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-slate-400 [&_td]:border-t [&_td]:border-slate-100 [&_td]:px-5 [&_td]:py-5 [&_td]:text-xs [&_td_small]:mt-1 [&_td_small]:block [&_td_small]:max-w-48 [&_td_small]:truncate [&_td_small]:text-[10px] [&_td_small]:text-slate-400 [&_tbody_tr]:transition [&_tbody_tr:hover]:bg-slate-50/50"><thead><tr><th>Action</th><th>Actor</th><th>Target</th><th>Time (UTC)</th></tr></thead><tbody>${d.events.map((e) => `<tr><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.target)}</td><td>${esc(e.created)}</td></tr>`).join("")}</tbody></table></div><p>Showing the most recent 20 events available to your account.</p>`;
+  if (current !== "audit") return;
+  if (!d.events.length) {
+    $("#content").innerHTML = '<div class="page-empty"><h3>No activity yet</h3><p>Account and provisioning events will appear here.</p></div>';
+    return;
+  }
+  $("#content").innerHTML = `<div class="card table-wrap overflow-x-auto">
+    <table class="data-table w-full text-left">
+    <thead><tr><th>Action</th><th>Actor</th><th>Target</th><th>Time (UTC)</th></tr></thead>
+    <tbody>${d.events.map((e) => `<tr><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.target)}</td><td>${esc(e.created)}</td></tr>`).join("")}</tbody>
+    </table></div>
+    <p class="mt-4 text-xs text-slate-500">Showing up to 20 recent events available to your account.</p>`;
+  filterRows($("#content table"), "recent activity");
 }
 async function settings() {
   $("#content").innerHTML =
