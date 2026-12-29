@@ -31,5 +31,5 @@ sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommen
   podman uidmap slirp4netns fuse-overlayfs dbus-user-session crun openssh-server
 sudo install -d /srv/cgpanel/tenants /run/sshd /usr/local/lib/cgpanel
 sudo install -m 0755 deploy/workspace-volume.py /usr/local/lib/cgpanel/
-sudo env CGPANEL_DISPOSABLE_TEST=1 RUNNER_ENVIRONMENT=github-hosted GITHUB_ACTIONS=true \
+sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root CGPANEL_DISPOSABLE_TEST=1 RUNNER_ENVIRONMENT=github-hosted GITHUB_ACTIONS=true \
   timeout 600 "$fixture" --ignored --exact resource_fixture::isolated_memory_pressure --nocapture

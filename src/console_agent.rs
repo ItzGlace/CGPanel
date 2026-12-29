@@ -26,31 +26,29 @@ pub async fn stream(reg: &Registry, op: Operation, writer: &mut OwnedWriteHalf) 
     let id = uid(&op.tenant).await?;
     let mut cmd = Command::new("runuser");
     cmd.as_std_mut().process_group(0);
-    cmd.args(args(&[
-        "-u",
-        &user(&op.tenant),
-        "--",
-        "env",
-        &format!("XDG_RUNTIME_DIR=/run/user/{id}"),
-        &format!("HOME={}", home(&op.tenant)),
-        "podman",
-        "exec",
-        "--user",
-        "1000:1000",
-        "--workdir",
-        "/workspace",
-        &container(&op.id),
-        "timeout",
-        "--signal=KILL",
-        "25s",
-        "sh",
-        "-c",
-        command,
-    ]))
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
+    cmd.current_dir("/")
+        .args(pod_command(
+            &op.tenant,
+            &id,
+            args(&[
+                "exec",
+                "--user",
+                "1000:1000",
+                "--workdir",
+                "/workspace",
+                &container(&op.id),
+                "timeout",
+                "--signal=KILL",
+                "25s",
+                "sh",
+                "-c",
+                command,
+            ]),
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     let mut child = cmd.spawn()?;
     let pid = child.id().context("Missing command PID")?;
     let mut stdout = child.stdout.take().unwrap();

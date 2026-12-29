@@ -86,7 +86,9 @@ def exercise(tenant, worker, sibling, web_port):
     workspace = Path(account.pw_dir, "apps", worker)
 
     def app_pid(app):
-        pid = int(run("runuser", "-u", account.pw_name, "--", "env",
+        pid = int(run("runuser", "-u", account.pw_name, "--", "env", "-i",
+                      "PATH=/usr/bin:/bin", f"USER={account.pw_name}",
+                      f"XDG_CONFIG_HOME={account.pw_dir}/.config",
                       f"HOME={account.pw_dir}", f"XDG_RUNTIME_DIR={runtime}",
                       f"DBUS_SESSION_BUS_ADDRESS=unix:path={runtime}/bus",
                       "podman", "inspect", "--format", "{{.State.Pid}}", "cgp_" + app,
