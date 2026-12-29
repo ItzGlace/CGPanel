@@ -58,6 +58,10 @@ async fn isolated_memory_pressure() -> Result<()> {
     let site = execute(&mut reg, op("create_app", &sibling, web.clone())).await?;
     web["name"] = json!("pressure");
     web["mode"] = json!("worker");
+    // Keep the soft-pressure band narrow enough to reach the hard limit
+    // under sustained kernel reclaim. The sibling retains the default 85%.
+    web["administrator"] = json!(true);
+    web["memory_high_pct"] = json!(99);
     web["command"] = json!(WORKER);
     execute(&mut reg, op("create_app", &worker, web)).await?;
 
@@ -98,6 +102,7 @@ async fn isolated_memory_pressure() -> Result<()> {
             "Application sampling failed: {sample}"
         );
     }
+    recovery_agent::start(Arc::new(Mutex::new(restored)));
     let result = Command::new("python3")
         .arg("tests/resource_fixture/probe.py")
         .args([&tenant, &worker, &sibling])

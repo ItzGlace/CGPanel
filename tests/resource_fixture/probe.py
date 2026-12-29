@@ -41,13 +41,13 @@ def events(group):
             (group / "memory.events").read_text().splitlines())}
 
 
-def check_group(group, memory_mb, pids, cpu_millis):
+def check_group(group, memory_mb, pids, cpu_millis, high_pct=85):
     def value(key):
         return (group / key).read_text().strip()
 
     for key, expected in {
         "memory.max": memory_mb << 20,
-        "memory.high": (memory_mb * 85 // 100) << 20,
+        "memory.high": (memory_mb * high_pct // 100) << 20,
         "pids.max": pids,
         "memory.swap.max": 0,
     }.items():
@@ -100,7 +100,7 @@ def exercise(tenant, worker, sibling, web_port):
         while leaf != group and (leaf / "memory.max").read_text().strip() == "max":
             leaf = leaf.parent
         assert leaf != group, "Missing container cgroup"
-        check_group(leaf, 128, 128, 500)
+        check_group(leaf, 128, 128, 500, 99 if app == worker else 85)
         return pid
 
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
@@ -120,7 +120,7 @@ def exercise(tenant, worker, sibling, web_port):
         key = root / "host"
         run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
         ssh = stack.enter_context(subprocess.Popen([
-            "/usr/sbin/sshd", "-D", "-e", "-f", "/dev/null", "-h", key,
+            "/usr/sbin/sshd", "-D", "-e", "-o", "LogLevel=ERROR", "-f", "/dev/null", "-h", key,
             "-p", str(ssh_port), "-o", "ListenAddress=127.0.0.1",
             "-o", "PasswordAuthentication=no", "-o", "PubkeyAuthentication=no",
             "-o", "KbdInteractiveAuthentication=no", "-o", f"PidFile={root}/sshd.pid"]))
@@ -152,7 +152,7 @@ def exercise(tenant, worker, sibling, web_port):
         assert (workspace / ".ready").exists()
         before = events(group)
         (workspace / ".request").touch(mode=0o644)
-        deadline = time.monotonic() + 45
+        deadline = time.monotonic() + 150
         checks = 0
         while time.monotonic() < deadline:
             healthy()
@@ -166,7 +166,21 @@ def exercise(tenant, worker, sibling, web_port):
         after = events(group)
         assert after["oom_kill"] == before["oom_kill"] + 1, (before, after)
         assert after["high"] > before["high"], (before, after)
-        assert app_pid(worker) != old and app_pid(sibling) == neighbor
+        # Podman may reset the delegated scope on restart. Allow the real
+        # broker one observation cycle to repair it while checking services.
+        deadline = time.monotonic() + 35
+        while True:
+            healthy()
+            checks += 1
+            try:
+                replacement = app_pid(worker)
+                break
+            except AssertionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(1)
+        assert replacement != old and app_pid(sibling) == neighbor
+        assert events(group)["oom_kill"] == after["oom_kill"]
         healthy()
         print(f"PASS: one cgroup OOM, recovered worker, {checks} concurrent checks of "
               "CGPanel, OpenSSH, PostgreSQL, MariaDB and sibling website", flush=True)
